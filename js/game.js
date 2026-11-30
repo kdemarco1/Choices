@@ -1157,6 +1157,40 @@ function addFlashlightModel(x, y, z) {
   worldGroup.add(m);
 }
 
+// two cylindrical cells lying on their sides: black body, copper top, silver nub, with a faint warm glow so they catch the eye in the dark
+let batteryGlowTex = null;
+function addBatteryModel(x, baseY, z) {
+  if (!batteryGlowTex) {
+    const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+    const cx = cv.getContext("2d"), g = cx.createRadialGradient(32, 32, 0, 32, 32, 32);
+    g.addColorStop(0, "rgba(255,205,120,0.9)"); g.addColorStop(0.35, "rgba(255,170,70,0.28)"); g.addColorStop(1, "rgba(255,150,50,0)");
+    cx.fillStyle = g; cx.fillRect(0, 0, 64, 64);
+    batteryGlowTex = new THREE.CanvasTexture(cv);
+  }
+  const body = new THREE.MeshStandardMaterial({ color: 0x17140f, roughness: 0.4, metalness: 0.5 });
+  const copper = new THREE.MeshStandardMaterial({ color: 0xb8702a, roughness: 0.3, metalness: 0.85, emissive: 0x4a2a0a, emissiveIntensity: 0.3 });
+  const silver = new THREE.MeshStandardMaterial({ color: 0xc8ccd0, roughness: 0.25, metalness: 0.9 });
+  const grp = new THREE.Group();
+  grp.position.set(x, baseY, z);
+  grp.rotation.y = x * 2.7 + z * 1.3;
+  const r = 0.018, L = 0.09;
+  [-1, 1].forEach((sd, i) => {
+    const cell = new THREE.Group();
+    cell.position.set(0, r, sd * (r + 0.004));
+    cell.rotation.z = Math.PI / 2; cell.rotation.y = i ? 0.04 : -0.03;
+    const b = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L * 0.62, 14), body); b.position.y = -L * 0.19; cell.add(b);
+    const c = new THREE.Mesh(new THREE.CylinderGeometry(r, r, L * 0.38, 14), copper); c.position.y = L * 0.31; cell.add(c);
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(r * 1.02, r * 1.02, 0.006, 14), silver); ring.position.y = L * 0.115; cell.add(ring);
+    const nub = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.38, r * 0.38, 0.008, 10), silver); nub.position.y = L * 0.5 + 0.004; cell.add(nub);
+    const end = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.99, r * 0.99, 0.003, 14), silver); end.position.y = -L * 0.5; cell.add(end);
+    grp.add(cell);
+  });
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: batteryGlowTex, transparent: true, opacity: 0.18, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+  glow.scale.set(0.24, 0.24, 1); glow.position.set(0, 0.05, 0);
+  grp.add(glow);
+  worldGroup.add(grp);
+  return grp;
+}
 function addKeyModel(x, y, z, scale = 1) {
   const brass = new THREE.MeshStandardMaterial({ color: 0xb8963a, emissive: 0x2a2008, roughness: 0.35, metalness: 0.7 });
   const g = new THREE.Group();
@@ -1475,8 +1509,8 @@ function drawPaper(c, text, sloppy, seed) {
   const edge = ctx.createRadialGradient(w / 2, h / 2, h * 0.35, w / 2, h / 2, h * 0.75);
   edge.addColorStop(0, "rgba(60,40,10,0)");
   edge.addColorStop(1, "rgba(60,40,10,0.3)");
-  ctx.fillStyle = edge;
-  ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = edge; // (edge ring removed: no dark border round the page)
+  void edge;
 
   // handwriting
   const size = 46 - Math.min(sloppy, 1.8) * 5;
@@ -2387,7 +2421,7 @@ function buildWorld() {
       const hb = addBox(0.3, 0.035, 0.035, it.x, 0.03, it.y, 0x6a6a70); hb.rotation.y = it.x * 3.1;
       const hk = addBox(0.09, 0.07, 0.07, it.x, 0.04, it.y, 0x8a8a92); hk.rotation.y = it.x * 3.1;
     }
-    else if (it.name === "Batteries") [0, 0.07].forEach((o) => addBox(0.05, 0.05, 0.05, it.x, it.h + 0.02, it.y + o - 0.03, 0x9a7a1a));
+    else if (it.name === "Batteries") addBatteryModel(it.x, it.h || 0, it.y);
     else if (it.id === "hallCoin") { // an old worn coin lying on the floor
       const gold = new THREE.MeshStandardMaterial({ color: 0xb88a32, roughness: 0.38, metalness: 0.85 });
       const dull = new THREE.MeshStandardMaterial({ color: 0x7a5a1e, roughness: 0.6, metalness: 0.7 });
@@ -3506,31 +3540,33 @@ function initPost() {
     for (let i = 0; i < 8; i++) { dx.beginPath(); dx.moveTo(Math.random() * 512, Math.random() * 512); dx.lineTo(Math.random() * 512, Math.random() * 512); dx.stroke(); }
     const dirt = new THREE.CanvasTexture(dc);
     const compFrag = [
-      "varying vec2 vUv; uniform sampler2D tScene, tBloom, tShaft, tDirt; uniform float uShaft, uBloom;",
+      "varying vec2 vUv; uniform sampler2D tScene, tBloom, tShaft, tDirt; uniform float uShaft, uBloom, uFear, uTime;",
       "void main(){",
-      "  vec2 off = (vUv - 0.5) * 0.0035;",
-      "  vec3 col = vec3(texture2D(tScene, vUv + off).r, texture2D(tScene, vUv).g, texture2D(tScene, vUv - off).b);",
+      "  vec2 uv = vUv + vec2(sin(vUv.y * 38.0 + uTime * 7.0), cos(vUv.x * 31.0 + uTime * 6.0)) * 0.0022 * uFear;",
+      "  vec2 off = (vUv - 0.5) * (0.0035 + uFear * 0.014);",
+      "  vec3 col = vec3(texture2D(tScene, uv + off).r, texture2D(tScene, uv).g, texture2D(tScene, uv - off).b);",
       "  vec3 bl = texture2D(tBloom, vUv).rgb;",
       "  float dirtV = texture2D(tDirt, vUv).r;",
       "  col += bl * uBloom * (1.0 + dirtV * 3.2);",
       "  col += texture2D(tShaft, vUv).rgb * uShaft * vec3(1.0, 0.93, 0.8);",
       "  float lum = dot(col, vec3(0.299, 0.587, 0.114));",
-      "  col = mix(col, vec3(lum), 0.12);",
+      "  col = mix(col, vec3(lum), 0.12 + uFear * 0.25);",
       "  col *= mix(vec3(0.86, 1.0, 1.1), vec3(1.1, 1.0, 0.86), smoothstep(0.02, 0.55, lum));",
       "  col = (col - 0.18) * 1.12 + 0.18;",
-      "  col *= mix(0.5, 1.0, smoothstep(1.0, 0.28, length(vUv - 0.5) * 1.35));",
+      "  col *= mix(0.5 - uFear * 0.22, 1.0, smoothstep(1.0, 0.28, length(vUv - 0.5) * 1.35));",
       "  gl_FragColor = vec4(col, 1.0);",
       "#include <tonemapping_fragment>",
       "#include <colorspace_fragment>",
       "}",
     ].join("\n");
-    const comp = mat(compFrag, { tScene: { value: rtScene.texture }, tBloom: { value: rtA.texture }, tShaft: { value: rtB.texture }, tDirt: { value: dirt }, uShaft: { value: 0 }, uBloom: { value: 0.5 } }, { toneMapped: true });
+    const comp = mat(compFrag, { tScene: { value: rtScene.texture }, tBloom: { value: rtA.texture }, tShaft: { value: rtB.texture }, tDirt: { value: dirt }, uShaft: { value: 0 }, uBloom: { value: 0.5 }, uFear: { value: 0 }, uTime: { value: 0 } }, { toneMapped: true });
     const quadScene = new THREE.Scene();
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), comp);
     quad.frustumCulled = false;
     quadScene.add(quad);
     const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    let shaftK = 0;
+    let shaftK = 0, fearK = 0;
+    const fearEl = document.getElementById("fear-vignette") || document.body;
     const pass = (m, target) => {
       quad.material = m;
       renderer.setRenderTarget(target);
@@ -3563,6 +3599,9 @@ function initPost() {
         pass(shaft, rtB);
         comp.uniforms.uShaft.value = 0.5 * shaftK * (1 - 0.9 * beamClose);
         comp.uniforms.uBloom.value = 0.5 * (1 - 0.6 * beamClose);
+        fearK += ((parseFloat(fearEl.style.opacity) || 0) - fearK) * Math.min(1, dt * 6);
+        comp.uniforms.uFear.value = Math.min(1, fearK);
+        comp.uniforms.uTime.value += dt;
         pass(comp, null);
       },
     };
@@ -6083,7 +6122,6 @@ function nearestInteractable() {
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
-      doorDist = d;
       let label = h.label;
       if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "" : "Take Key") : "Search Drawer";
       if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Open Breaker Panel";
@@ -6095,6 +6133,8 @@ function nearestInteractable() {
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
       if (h.elevatorDown && state.inventory.elevKey) label = "Use Elevator Key";
       if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
+      if (label === "" && (h.loot || h.lightSwitch)) return; // already searched or used: it must not steal the prompt from the door beside it
+      doorDist = d;
       doorTarget = { type: "hotspot", id: h.id, label };
     }
   });
@@ -6683,6 +6723,8 @@ function reachFor(t) {
   return null;
 }
 
+// no frame round notes, tapes, the journal or the reader: just the page
+(function(){ const st = document.createElement("style"); st.textContent = "#paper-canvas,#paper-overlay>:not(button),#reader-overlay>:not(button){border:0!important;box-shadow:none!important;outline:0!important;}"; document.head.appendChild(st); })();
 function openPaper(it) {
   state.phase = "reading";
   keys.clear();
@@ -6725,10 +6767,8 @@ function runOpening() {
   if (openingSeen) return;
   openingSeen = true;
   const at = (ms, fn) => setTimeout(() => { if (state.phase === "explore" || state.phase === "inventory") fn(); }, ms);
-  at(900, () => say("The front door was already open.", 3200));
-  at(5200, () => say("John? ... John, it's Maria.", 3000));
-  at(9500, () => { say("Someone is winding a music box. Upstairs.", 4200); try { playMusicBox(); } catch (e) {} });
-  at(15500, () => { say("It stopped the moment I listened.", 3500); try { playScrape(); } catch (e) {} });
+  at(9500, () => { try { playMusicBox(); } catch (e) {} });
+  at(15500, () => { try { playScrape(); } catch (e) {} });
 }
 function updateStory(dt) {
   if (state.phase !== "explore" || state.transition) return;
@@ -7090,24 +7130,49 @@ function makeCreature(s) {
 function animateCreature(c, t, speed, near, frozen) {
   if (c && c.toon) return animateToon(c, t, speed, near, frozen);
   if (!c || !c.limbs) return;
-  const gait = t * (3 + speed * 2.2);
-  const amp = frozen ? 0 : Math.min(0.6, 0.15 + speed * 0.14);
+  const dt = c.lastT === undefined ? 0 : Math.max(0, Math.min(0.1, t - c.lastT));
+  c.lastT = t;
+  // stop-motion gait: it hitches mid-stride, holds a beat, then lurches on
+  c.hitch = (c.hitch || 0) - dt;
+  c.lurch = Math.max(0, (c.lurch || 0) - dt);
+  if (c.hitch <= 0 && !frozen && speed > 0.5 && Math.random() < dt * 0.55) { c.hitch = 0.1 + Math.random() * 0.25; c.lurch = 0.3; }
+  const held = c.hitch > 0;
+  if (!held) c.gait = (c.gait || 0) + dt * (3 + speed * 2.2) * (c.lurch > 0 ? 2.4 : 1) * (1 + 0.35 * Math.max(0, Math.sin(t * 2.1)));
+  const gait = c.gait || 0;
+  const amp = frozen ? 0 : Math.min(0.75, 0.15 + speed * 0.16 + near * 0.12);
   c.limbs.forEach((l, i) => {
-    const ph = i === 0 || i === 3 ? 0 : Math.PI;
+    const ph = (i === 0 || i === 3 ? 0 : Math.PI) + Math.sin(i * 2.3) * 0.5; // the legs never quite agree
     const sw = Math.sin(gait + ph);
-    l.shoulder.rotation.x = frozen ? (i < 2 ? -0.4 : 0.3) + Math.sin(t * 40 + i) * 0.015 : sw * amp;
-    l.elbow.rotation.z = -l.side * (1.95 + (frozen ? 0.15 : Math.max(0, sw) * 0.3));
+    const limbAmp = amp * (0.8 + 0.4 * Math.sin(i * 1.7 + 1));
+    const jit = held ? Math.sin(t * 55 + i * 3) * 0.04 : 0; // a tremor while it holds still
+    l.shoulder.rotation.x = frozen ? (i < 2 ? -0.5 : 0.35) + Math.sin(t * 40 + i) * 0.03 : sw * limbAmp + jit;
+    l.elbow.rotation.z = -l.side * (1.95 + (frozen ? 0.2 : Math.pow(Math.max(0, sw), 2) * 0.55));
   });
-  c.body.position.y = frozen ? 0 : Math.abs(Math.sin(gait)) * 0.03;
-  c.body.rotation.z = frozen ? 0 : Math.sin(gait) * 0.03;
+  const moving = speed > 0.5 && !frozen;
+  const breathe = Math.sin(t * 2.3);
+  c.body.position.y = frozen ? 0 : (moving ? Math.abs(Math.sin(gait)) * 0.035 : 0) - near * 0.05;
+  c.body.rotation.z = frozen ? Math.sin(t * 45) * 0.03 : Math.sin(gait) * 0.04;
+  c.body.rotation.x = frozen ? -0.28 + Math.sin(t * 38) * 0.02 : moving ? near * 0.16 : 0; // it arches away from the light, hunches towards you
+  c.body.scale.set(1 - breathe * 0.012, 1 + breathe * 0.02, 1);
+  c.scream = (c.scream || 0) - dt;
+  if (!frozen && near > 0.45 && c.scream < -1.2 && Math.random() < dt * 0.6) c.scream = 0.45;
   c.heads.forEach((h, i) => {
-    if (Math.random() < 0.02) h.target = (Math.random() - 0.5) * (frozen ? 0.15 : 0.6);
-    h.twitch += (h.target - h.twitch) * 0.25;
-    h.g.rotation.z = h.tilt + h.twitch;
-    h.g.rotation.x = 0.35 + near * 0.2 - (frozen ? 0.5 : 0);
-    const open = 0.35 + near * 0.5 + (frozen ? 0.5 : 0) + Math.max(0, Math.sin(t * (30 + i * 7))) * 0.08;
+    h.snapT = (h.snapT || 0) - dt;
+    if (h.snapT <= 0) { // heads jerk to a new angle, then drift back to staring at you
+      h.snapT = 0.5 + Math.random() * 1.8;
+      const big = Math.random() < 0.35;
+      h.target = (Math.random() - 0.5) * (frozen ? 0.2 : big ? 1.0 : 0.4);
+      h.targetY = big && !frozen ? (Math.random() - 0.5) * 1.3 : 0;
+    }
+    h.twitch += (h.target - h.twitch) * 0.3;
+    h.twY = (h.twY || 0) + ((h.targetY || 0) - (h.twY || 0)) * (Math.abs(h.targetY || 0) > 0.3 ? 0.45 : 0.08);
+    h.g.rotation.z = h.tilt + h.twitch + Math.sin(t * 1.3 + i * 2) * 0.06;
+    h.g.rotation.y = frozen ? Math.sin(t * 50 + i) * 0.12 : h.twY;
+    h.g.rotation.x = 0.35 + near * 0.25 - (frozen ? 0.6 : 0);
+    const wide = c.scream > 0 ? 0.55 : 0;
+    const open = 0.35 + near * 0.5 + (frozen ? 0.5 : 0) + wide + Math.max(0, Math.sin(t * (30 + i * 7))) * (0.08 + near * 0.12);
     h.jaw.rotation.x = open;
-    h.mouth.scale.y = 0.075 * (0.8 + open * 0.8) * 1;
+    h.mouth.scale.y = 0.075 * (0.8 + open * 0.8);
   });
 }
 
@@ -8238,7 +8303,17 @@ function animateToon(c, t, speed, near, frozen) {
   const moving = speed > 0.5, crawl = c.form === "crawler";
   const bob = moving ? Math.abs(Math.sin(ts * 5.5)) : 0;
   c.body.position.y = bob * 0.07 * c.s;
-  if (c.head) { c.head.rotation.z = frozen ? 0 : Math.sin(ts * 1.7) * 0.2; c.head.rotation.y = frozen ? 0 : Math.sin(ts * 0.8) * 0.4; }
+  const tall = c.form === "tall";
+  // slow unsettling sway, a lean towards you, and a shudder when the light hits it
+  c.body.rotation.z = frozen ? Math.sin(t * 47) * 0.05 : Math.sin(ts * (tall ? 1.1 : 1.6)) * (tall ? 0.07 : 0.04);
+  c.body.rotation.x = frozen ? -0.2 : (moving ? 0.1 : 0) + near * 0.08;
+  if (c.head) {
+    // the head holds a stare, then snaps to a wrong angle and back
+    const snap = Math.sin(ts * 0.9 + c.s * 5) > 0.82;
+    c.head.rotation.z = frozen ? Math.sin(t * 50) * 0.1 : snap ? 0.55 * Math.sign(Math.sin(ts * 0.3 + 1)) : Math.sin(ts * 1.7) * 0.12;
+    c.head.rotation.y = frozen ? 0 : snap ? 0.5 : Math.sin(ts * 0.8) * 0.25;
+    c.head.rotation.x = frozen ? -0.4 : snap ? 0.2 : 0.08;
+  }
   c.limbsT.forEach((l, i) => {
     const ph = ts * 6 + i * Math.PI;
     const sw = frozen ? -1.1 : moving ? Math.sin(ph) * 0.7 : Math.sin(ts * 1.6 + i) * 0.1;
