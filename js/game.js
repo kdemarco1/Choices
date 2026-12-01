@@ -25,6 +25,13 @@ const state = {
 
 const keys = new Set();
 
+// ---- batteries are rare: only a handful are left in the whole building ----
+// Kept: the staff room, John's flat, the cellar arrival, the second floor, one maze dead end, the nest and the finale room.
+["radioBatt", "hallBatt", "stairBatt", "deskBatt", "staffBatt2", "f2Batt2", "batteries2", "mzBatt2", "nestBatt2"].forEach((id) => {
+  const i = ITEMS.findIndex((it) => it.id === id);
+  if (i >= 0) ITEMS.splice(i, 1);
+});
+
 const MOVE_SPEED = 2.6; // world units per second
 const MOUSE_SENSITIVITY = 0.0022;
 const PITCH_LIMIT = 1.3; // radians, keeps the camera from flipping past vertical
@@ -47,6 +54,21 @@ const DOOR_ROW = Math.floor(FRONT_DOOR.y); // row 6 — everything south of this
 const LIT_RANGE = 12;
 const DARK_RANGE = 2.6;
 const MOON_RANGE = 42; // how far you can see out on the lit street
+// ---- first floor reshaped: a smaller lobby, a hallway four rows deep, and two extra side rooms ----
+// (applied to the data from data.js here, so only this file changes)
+(function reshapeGroundFloor() {
+  const set = (r, c0, c1, v) => { for (let c = c0; c <= c1; c++) MAP[r][c] = v; };
+  set(7, 6, 19, 0); set(8, 1, 19, 0); // the hallway grows south, past the old lobby wall
+  set(9, 1, 19, 1);                   // the new lobby wall (doors sit in its cells)
+  [10, 11, 12].forEach((r) => { MAP[r][11] = 1; MAP[r][15] = 1; MAP[r][19] = 1; }); // lobby ends at col 10; two rooms: cols 12-14 and 16-18
+  const hd = DOORS.find((d) => d.id === "hallDoor"); if (hd) hd.y = 9.5;
+  const el = FIXTURES.find((f) => f.id === "elevator"); if (el) { el.x = 10.5; el.y = 10.0; }
+  const ri = HOTSPOTS.findIndex((h) => h.id === "radio"); if (ri >= 0) HOTSPOTS.splice(ri, 1); // no radio any more
+  const room = { interactionDistance: 1.4, style: "wood6", frame: "#2a2218", handle: "lever", metal: "#a89a60", openAngle: DOOR_OPEN_ANGLE_F2, creakGain: 0.8 };
+  DOORS.push(Object.assign({ id: "room1", x: 13.5, y: 9.5, label: "Try Door", locked: true, keyId: "noKey", lockedText: "Locked.", plate: "1", baseColor: "#6b5a46", creak: 1.0, creakTone: 4000, creakStart: 0.02 }, room));
+  DOORS.push(Object.assign({ id: "room5", x: 17.5, y: 9.5, label: "Open Door", locked: false, plate: "5", baseColor: "#4c4a42", creak: 0.9, creakTone: 3200, creakStart: 0.04 }, room));
+})();
+
 const ELEVATOR = FIXTURES.find((f) => f.id === "elevator");
 const FACADE_H = 9; // the street-facing walls are three storeys tall
 
@@ -85,7 +107,9 @@ function inApt2(x, z) {
 function groundLit() {
   const p = yawObject.position;
   if (inApt2(p.x, p.z) && !state.flags.apt2Light) return false; // apartment 2 has its own wall switch
-  return !!state.flags.powerOn && levelOf(p.x) === 0 && p.z < DOOR_ROW;
+  if (levelOf(p.x) !== 0) return false;
+  if (inApt2(p.x, p.z)) return !!(state.flags.powerOn && state.flags.apt2Light); // its own wall switch
+  return p.x < 11 && p.z >= 10 && p.z < DOOR_ROW; // the lobby; everything else is dark
 }
 
 function currentLightRange() {
@@ -265,9 +289,9 @@ function surfaceAt(x, z) {
   const lv = levelOf(x);
   if (lv === 2) return z >= 14 ? 1 : 3;
   if (lv === 0) {
-    if (z >= 8) return 0;
+    if (z >= 10) return x >= 16 && x < 19 ? 2 : x >= 12 && x < 15 ? 1 : 0; // lobby tile; the two side rooms are carpet / boards
     if (z < 5) return x >= 9 && x < 13 ? 2 : 1;
-    return x >= 6 && z >= 5.5 && z < 6.5 ? 2 : 1;
+    return x >= 6 && z >= 6.5 && z < 7.5 ? 2 : 1; // hallway: boards with a runner down the middle
   }
   if (z >= 5 && z < 8) return z >= 5.5 && z < 6.5 ? 2 : 1;
   const r = typeof F2_ROOMS !== "undefined" && F2_ROOMS.find((q) => x >= q.c0 && x < q.c0 + q.w);
@@ -2394,12 +2418,7 @@ function buildWorld() {
   addRunner(10.5, 5.5, 17, 1.1);
   addStairs();
   FIXTURES.forEach(addFixture);
-  // One weak, cold bulb in the hallway so it isn't a total void.
-  if (!state.flags.powerOn) [8.5, 12.5, 16.5].forEach((hx) => {
-    const hallLight = new THREE.PointLight(0x8fa0b8, 0.3, 6, 2);
-    hallLight.position.set(hx, WALL_HEIGHT * 0.9, 5.5);
-    worldGroup.add(hallLight);
-  });
+  // the hallway has no light of its own: only your flashlight
 
   addLevels();
   {
@@ -2471,10 +2490,7 @@ function buildWorld() {
 let fluoLights = [];
 let fluoTimer = 0;
 const FLUORESCENTS = [
-  [3.5, 10.5], [8.5, 9.5], [13.5, 10.5], [17.5, 9.5], // lobby
-  [8.5, 6.0], [12.5, 6.0], [17.0, 6.0], // hallway
-  [18.5, 3.4], // stairwell
-  [3.0, 6.0], // staff room
+  [3.5, 11.5], [8.0, 11.5], // the lobby is the only lit room on the ground floor; the hallway and flats stay dark
 ];
 let f2Tubes = [];
 let f2Timer = 0;
@@ -2524,9 +2540,9 @@ function addFluorescents() {
   f2Timer = 0;
   addF2Tubes();
   const px = yawObject.position.x;
-  if (!state.flags.powerOn || px >= 21) return;
-  // the hallway/lobby tubes, plus one small flickering tube in each studio
-  const spots = FLUORESCENTS.map(([x, z]) => [x, z, 20, 14]).concat(APT_DEFS.filter((a) => a.id !== "apt2" || state.flags.apt2Light).map((a) => [a.ox + 1.5, 2.0, 9, 5]));
+  if (px >= 21) return;
+  // the lobby tubes are always on; the only flat tube is apartment 2's, and only once its wall switch is flipped
+  const spots = FLUORESCENTS.map(([x, z]) => [x, z, 20, 14]).concat(state.flags.powerOn && state.flags.apt2Light ? [[APT_DEFS.find((a) => a.id === "apt2").ox + 1.5, 2.0, 9, 5]] : []);
   const tubeMat = new THREE.MeshBasicMaterial({ color: 0xeaf6e0 });
   spots.forEach(([x, z, power, reach]) => {
     addBox(1.3, 0.05, 0.22, x, WALL_HEIGHT - 0.03, z, 0x9a9a96); // housing
@@ -4044,7 +4060,9 @@ function wallMatsFor(col, row) {
   if (row <= 3) return [aptStyleOfCol(col + 1) || W.hall, aptStyleOfCol(col - 1) || W.hall, W.hall, W.hall, W.hall, W.hall];
   if (row === 4) return [W.hall, W.hall, W.hall, W.hall, W.hall, aptStyleOfCol(col) || W.hall];
   if (row <= 6) return col <= 4 ? W.staff : col === 5 ? [W.hall, W.staff, W.hall, W.hall, W.hall, W.hall] : W.hall;
-  if (row === 7) return [W.hall, W.hall, W.hall, W.hall, W.lobby, col <= 5 ? W.staff : W.hall];
+  if (row === 7) return [W.hall, W.hall, W.hall, W.hall, W.hall, col <= 5 ? W.staff : W.hall];
+  if (row === 8) return W.hall;
+  if (row === 9) return [W.hall, W.hall, W.hall, W.hall, W.lobby, W.hall]; // the lobby wall: hallway on the north face
   if (row <= 12) return W.lobby;
   return W.hall;
 }
@@ -4391,9 +4409,9 @@ function addWallDecor() {
   // hallway (north wall faces south; south wall faces north)
   addArt("maskA", 8.5, 1.65, 5.0, 0, 0.7, 1);
   addArt("family", 16.5, 1.6, 5.0, 0, 0.6, 7);
-  addArt("clock", 14.2, 2.0, 7.0, P, 0.35, 9);
-  // lobby (it runs from z 8 to z 13)
-  addArt("portrait", 17.5, 1.7, 8.0, 0, 0.6, 16, 0.05);
+  addArt("clock", 14.2, 2.0, 9.0, P, 0.35, 9);
+  // lobby (it runs from z 10 to z 13)
+  addArt("portrait", 5.5, 1.7, 10.0, 0, 0.6, 16, 0.05);
   addArt("doll", 1.0, 1.7, 11.2, P / 2, 0.6, 18);
   // apartment 2 (olive)
   addArt("child", 7.95, 1.6, 3.0, -P / 2, 0.45, 22);
@@ -4401,9 +4419,12 @@ function addWallDecor() {
   // John's (dark red)
   addArt("handprints", 16.0, 1.6, 1.4, -P / 2, 0.5, 30);
   // floors: wood, carpet, tile where it belongs
-  floorPatch("tile", 1, 8, 19, 5, 1.0, 0.004); // lobby
-  floorPatch("plankDark", 6, 5, 14, 2, 1.0, 0.004); // hallway boards
-  floorPatch("runner", 6.4, 5.5, 13.2, 1.0, 1.0, 0.007); // runner down the middle
+  floorPatch("tile", 1, 10, 10, 3, 1.0, 0.004); // lobby (smaller now)
+  floorPatch("plankDark", 6, 5, 14, 4, 1.0, 0.004); // hallway boards (four rows deep)
+  floorPatch("plankDark", 1, 8, 5, 1, 1.0, 0.004); // the alcove outside the staff door
+  floorPatch("runner", 6.4, 6.5, 13.2, 1.0, 1.0, 0.007); // runner down the middle
+  floorPatch("plank", 12, 10, 3, 3, 1.0, 0.004); // side room 1
+  floorPatch("carpet", 16, 10, 3, 3, 1.0, 0.004); // side room 5
   floorPatch("plank", 5, 0, 3, 4, 1.0, 0.004); // apartment 2
   floorPatch("carpet", 9, 0, 3, 4, 1.0, 0.004); // apartment 3
   floorPatch("plankDark", 13, 0, 3, 4, 1.0, 0.004); // John's
@@ -4672,7 +4693,7 @@ function updateFlies(dt) {
     }
     const p = yawObject.position;
     const d = Math.hypot(p.x - DRAIN.x, p.z - DRAIN.z);
-    const want = state.phase === "explore" && p.x < 21 && p.z < 8 ? Math.pow(Math.max(0, 1 - d / 5.5), 2) * 0.05 : 0;
+    const want = state.phase === "explore" && p.x < 21 && p.z < 10 ? Math.pow(Math.max(0, 1 - d / 5.5), 2) * 0.05 : 0;
     buzz.gain.setTargetAtTime(want, audioCtx.currentTime, 0.15);
   } else if (buzz) buzz.gain.setTargetAtTime(0, audioCtx.currentTime, 0.1);
 }
@@ -4896,15 +4917,7 @@ function addStreetLight(x, z, armDir) {
 // customer side faces east into the lobby and the drawers/chair are on the west-wall side.
 // a side table with an old radio
 function addLobbyExtras() {
-  const wood = 0x3a2a1c;
-  addBox(0.8, 0.05, 0.5, 11.5, 0.72, 12.6, wood);
-  addBox(0.05, 0.7, 0.46, 11.15, 0.36, 12.6, wood);
-  addBox(0.05, 0.7, 0.46, 11.85, 0.36, 12.6, wood);
-  addSolid(11.5, 12.6, 0.8, 0.5);
-  addBox(0.32, 0.18, 0.12, 11.5, 0.84, 12.6, 0x4a3a28); // the radio
-  addBox(0.1, 0.1, 0.01, 11.42, 0.84, 12.535, 0x16120e);
-  addBox(0.06, 0.02, 0.01, 11.6, 0.87, 12.535, 0x9a8a60);
-  addBox(0.025, 0.28, 0.025, 11.62, 1.02, 12.6, 0x8a8a84); // aerial
+  // (the radio and its side table were removed)
 }
 
 function playStatic() {
@@ -5578,27 +5591,28 @@ function updateDoorAnimation(dt) {
 // The cab sits inside the wall block behind the doors, so you can see it through the gap — but the block stays solid.
 function addElevatorCab(f) {
   const cx = f.x;
+  const oz = f.y - 8.0; // the cab sits behind the lobby wall, wherever that wall is
   const steel = 0x80858a;
   // back wall: steel on the cab side, plain wall facing the hallway
   const wallM = new THREE.MeshStandardMaterial({ map: interiorWallTexture, roughness: 0.95 });
   const steelM = new THREE.MeshStandardMaterial({ color: steel, roughness: 0.5, metalness: 0.3 });
   const back = new THREE.Mesh(new THREE.BoxGeometry(1, 3, 0.08), [wallM, wallM, wallM, wallM, steelM, wallM]);
-  back.position.set(Math.floor(cx) + 0.5, 1.5, 7.04);
+  back.position.set(Math.floor(cx) + 0.5, 1.5, 7.04 + oz);
   worldGroup.add(back);
-  addBox(0.03, 2.6, 0.9, cx - 0.49, 1.3, 7.5, 0x6f7479); // sides
-  addBox(0.03, 2.6, 0.9, cx + 0.49, 1.3, 7.5, 0x6f7479);
-  addBox(0.95, 0.02, 0.9, cx, 0.01, 7.5, 0x3a3a3c); // floor
-  addBox(0.95, 0.04, 0.9, cx, 2.62, 7.5, 0x9a9ea2); // cab ceiling
-  addBox(1, 0.38, 1, Math.floor(cx) + 0.5, 2.81, 7.5, 0x3a3d3f); // wall above the cab
-  addBox(0.8, 0.03, 0.03, cx, 1.0, 7.07, 0xb8963a); // handrail
-  addBox(0.02, 0.35, 0.1, cx + 0.465, 1.1, 7.7, 0x25272a); // button panel
-  addBox(0.02, 0.05, 0.05, cx + 0.455, 1.18, 7.7, 0x7a2a22);
+  addBox(0.03, 2.6, 0.9, cx - 0.49, 1.3, 7.5 + oz, 0x6f7479); // sides
+  addBox(0.03, 2.6, 0.9, cx + 0.49, 1.3, 7.5 + oz, 0x6f7479);
+  addBox(0.95, 0.02, 0.9, cx, 0.01, 7.5 + oz, 0x3a3a3c); // floor
+  addBox(0.95, 0.04, 0.9, cx, 2.62, 7.5 + oz, 0x9a9ea2); // cab ceiling
+  addBox(1, 0.38, 1, Math.floor(cx) + 0.5, 2.81, 7.5 + oz, 0x3a3d3f); // wall above the cab
+  addBox(0.8, 0.03, 0.03, cx, 1.0, 7.07 + oz, 0xb8963a); // handrail
+  addBox(0.02, 0.35, 0.1, cx + 0.465, 1.1, 7.7 + oz, 0x25272a); // button panel
+  addBox(0.02, 0.05, 0.05, cx + 0.455, 1.18, 7.7 + oz, 0x7a2a22);
   elevLightMat = new THREE.MeshBasicMaterial({ color: 0xe8f2e0 });
   const panel = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.02, 0.5), elevLightMat);
-  panel.position.set(cx, 2.59, 7.5);
+  panel.position.set(cx, 2.59, 7.5 + oz);
   worldGroup.add(panel);
   elevLight = new THREE.PointLight(0xe0eedd, 0, 5, 2);
-  elevLight.position.set(cx, 2.3, 7.55);
+  elevLight.position.set(cx, 2.3, 7.55 + oz);
   worldGroup.add(elevLight);
 }
 
@@ -6389,7 +6403,7 @@ function handleInteract(pre) {
       if (state.inventory.elevKey) startFinale(); // the second ride
       else {
         playDing();
-        startTransition({ x: 11.5, y: 9.2, yaw: Math.PI }); // down to the lobby
+        startTransition({ x: 10.5, y: 11.2, yaw: Math.PI }); // down to the lobby
       }
     } else if (h.lightSwitch) {
       playClick();
@@ -6962,7 +6976,7 @@ const ENTITY_CATCH_DIST = 0.85;
 const ENTITY_BEAM_COS = 0.96; // matches the small beam (about 16 degrees)
 const ENTITY_BEAM_RANGE = 9;
 const ENTITY_SPAWNS_BY_LEVEL = [
-  [[3.0, 9.5], [13.5, 9.5], [8.5, 9.0], [2.0, 12.0], [17.5, 10.5], [7.5, 5.5], [12.5, 6.0], [17.5, 6.0]], // ground floor
+  [[3.0, 10.5], [8.5, 11.5], [6.5, 12.0], [2.0, 12.0], [9.5, 8.0], [7.5, 5.5], [12.5, 7.0], [17.5, 7.0]], // ground floor
   [[27.5, 6.5], [33.5, 6.5], [39.5, 6.5], [44.0, 6.5], [35.5, 5.5], [30.5, 7.5], [41.5, 5.5], [25.5, 5.5]], // second floor corridor
   [[52.5, 3.5], [56.5, 3.5], [51.5, 9.5], [53.0, 10.8], [51.5, 3.0]], // basement
 ];
@@ -8413,7 +8427,7 @@ let hideEl = null, barEl = null, barFill = null;
 function ensureBars() {
   if (barEl) return;
   hideEl = document.createElement("div");
-  hideEl.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:40;background:linear-gradient(to bottom,#000 0,#000 41%,rgba(0,0,0,0) 41.5%,rgba(0,0,0,0) 58.5%,#000 59%,#000 100%),repeating-linear-gradient(90deg,rgba(0,0,0,.55) 0 3px,rgba(0,0,0,0) 3px 11px);";
+  hideEl.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:40;background:linear-gradient(to bottom,#000 0,#000 27%,rgba(0,0,0,0) 28%,rgba(0,0,0,0) 72%,#000 73%,#000 100%),repeating-linear-gradient(90deg,rgba(0,0,0,.55) 0 3px,rgba(0,0,0,0) 3px 11px);";
   document.body.appendChild(hideEl);
   barEl = document.createElement("div");
   barEl.style.cssText = "position:fixed;left:50%;bottom:9%;width:160px;height:5px;margin-left:-80px;background:rgba(0,0,0,.55);border-radius:3px;pointer-events:none;display:none;z-index:41;";
@@ -8742,7 +8756,6 @@ function killNearestTube(x, z) {
 const EVENT_SCARES = [
   { id: "doorSlam", test: (p) => afterProp("lamp", 9) && state.doorsOpen.apt2 && inApt2(p.x, p.z), run: () => { state.doorsOpen.apt2 = false; playBang(); markScare(); } },
   { id: "tv", test: (p) => afterProp("chair", 8) && p.x > 13 && p.x < 16 && p.z < 4.4, run: runTV },
-  { id: "radio", test: (p) => levelOf(p.x) === 0 && Math.hypot(p.x - 11.5, p.z - 11.0) < 1.1, run: () => { playStatic(); setTimeout(() => playWhisper(0.6), 1300); } },
   { id: "run", test: (p) => levelOf(p.x) === 0 && Math.hypot(p.x - 9.0, p.z - 5.6) < 1.2, run: () => { for (let i = 0; i < 12; i++) setTimeout(() => playFootstep(false), i * 150); setTimeout(() => playKnock(), 1900); } },
   { id: "phone", test: (p) => levelOf(p.x) === 1 && Math.hypot(p.x - 32, p.z - 5.5) < 1.2, run: () => playPhoneRing(4) },
   { id: "tube", test: (p) => levelOf(p.x) === 1 && Math.hypot(p.x - 37.5, p.z - 5.5) < 1.0, run: () => killNearestTube(38.8, 5.5) },
