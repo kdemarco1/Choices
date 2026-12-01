@@ -307,6 +307,7 @@ function audioReady() {
   return true;
 }
 
+const FOOTSTEP_VOL = 0.6; // lower = quieter footsteps (1 = the old level)
 function playFootstep(quiet) {
   if (!audioReady()) return;
   if (stepsBuffer) {
@@ -316,7 +317,7 @@ function playFootstep(quiet) {
     src.buffer = stepsBuffer;
     src.playbackRate.value = 0.94 + Math.random() * 0.12;
     const g = audioCtx.createGain();
-    g.gain.value = (quiet ? 0.28 : 0.6) * (0.85 + Math.random() * 0.3);
+    g.gain.value = (quiet ? 0.28 : 0.6) * FOOTSTEP_VOL * (0.85 + Math.random() * 0.3);
     src.connect(g).connect(audioCtx.destination);
     src.start(audioCtx.currentTime, (surf * 4 + Math.floor(Math.random() * 4)) * 0.6 + 0.01, 0.58);
     return;
@@ -331,7 +332,7 @@ function playFootstep(quiet) {
   lp.frequency.value = P[0] * (0.85 + Math.random() * 0.3);
   lp.Q.value = P[3];
   const g = audioCtx.createGain();
-  const a = P[1] * (quiet ? 0.5 : 1) * (0.85 + Math.random() * 0.3);
+  const a = P[1] * (quiet ? 0.5 : 1) * FOOTSTEP_VOL * (0.85 + Math.random() * 0.3);
   g.gain.setValueAtTime(a, t); g.gain.exponentialRampToValueAtTime(0.001, t + P[2]);
   src.connect(lp).connect(g).connect(audioCtx.destination);
   src.start(t); src.stop(t + P[2] + 0.05);
@@ -6724,7 +6725,7 @@ function reachFor(t) {
 }
 
 // no frame round notes, tapes, the journal or the reader: just the page
-(function(){ const st = document.createElement("style"); st.textContent = "#paper-canvas,#paper-overlay>:not(button),#reader-overlay>:not(button){border:0!important;box-shadow:none!important;outline:0!important;}"; document.head.appendChild(st); })();
+(function(){ const st = document.createElement("style"); st.textContent = "#paper-canvas,#paper-overlay :not(button),#reader-overlay :not(button),#paper-overlay .dialogue-box,#reader-overlay .dialogue-box{border:0!important;box-shadow:none!important;outline:0!important;}"; document.head.appendChild(st); })();
 function openPaper(it) {
   state.phase = "reading";
   keys.clear();
@@ -8248,7 +8249,7 @@ function spawnGrinner() {
 
 // ---- basement creatures: low-poly, flat-shaded, sickly colours; four bodies, none of them friendly ----
 const TOON_CFG = { // torso [rx, ry, rz, y], head [r, y, stretch], shoulders [x, y], arm segments, leg length, sockets
-  tall: { tor: [0.1, 0.8, 0.08, 1.7], hd: [0.11, 2.62, 1.6], sh: [0.13, 2.4], up: 1.2, lo: 1.35, leg: 1.4 }, // nearly touches the ceiling; its fingers drag the floor
+  tall: { tor: [0.1, 0.8, 0.08, 1.7], hd: [0.11, 2.62, 1.6], sh: [0.13, 2.4], up: 1.2, lo: 1.35, leg: 1.4, sock: 1, hz: 0.16, fing: 5, clen: 0.36 }, // nearly touches the ceiling; its fingers drag the floor
   short: { tor: [0.2, 0.16, 0.18, 0.38], hd: [0.23, 0.74, 1.0], sh: [0.2, 0.5], up: 0.22, lo: 0.3, leg: 0.22, sock: 1 }, // knee-high, nearly all head
 };
 function makeToon(v) {
@@ -8265,7 +8266,8 @@ function makeToon(v) {
     P(tube(th, th * 0.8, up), skin, 0, -up / 2, 0, sh);
     const el = new THREE.Group(); el.position.set(0, -up * s, 0); sh.add(el);
     P(tube(th * 0.8, th * 0.4, lo), skin, 0, -lo / 2, 0, el);
-    for (let f = -1; f <= 1; f++) { const c = P(new THREE.ConeGeometry(0.014 * s, 0.14 * s, 4), dark, f * 0.025, -lo - 0.05, 0.02, el); c.rotation.x = Math.PI; } // claws
+    const nf = (C && C.fing) || 3, cl = (C && C.clen) || 0.14;
+    for (let f = 0; f < nf; f++) { const c = P(new THREE.ConeGeometry((nf > 3 ? 0.008 : 0.014) * s, cl * s, 4), dark, (f - (nf - 1) / 2) * (nf > 3 ? 0.02 : 0.025), -lo - cl / 2 + 0.02, 0.02, el); c.rotation.x = Math.PI; } // claws: long spidery fingers on the tall one
     ud.limbsT.push({ sh, el, side });
   };
   const eyes = (par, r, y, n) => { // glowing pinpoints; some have black sockets round them
@@ -8275,23 +8277,51 @@ function makeToon(v) {
       const e = P(ball(r * 0.14), glow, x / s, ey / s, r * 0.95 / s, par); ud.eyes.push(e);
     }
   };
+  const bone = new THREE.MeshBasicMaterial({ color: 0xc9c3ad });
+  // a wrong, too-wide grin: a dark mouth with two rows of needle teeth; curve > 0 turns the corners up
+  const grin = (par, R, yc, span, n, curve, len, rad) => {
+    const mo = P(ball(1), dark, 0, yc, R * 0.8, par); mo.scale.set(span * 1.12, len * 1.9 + curve * 0.6, R * 0.3);
+    for (let i = 0; i < n; i++) {
+      const t = (i / (n - 1)) * 2 - 1, x = t * span, y = yc + t * t * curve, z = R * 0.8 + R * 0.12 * (1 - t * t);
+      const up = P(new THREE.ConeGeometry(rad * s, len * s, 4), bone, x, y + len * 0.55, z, par); up.rotation.x = Math.PI;
+      P(new THREE.ConeGeometry(rad * s, len * 0.8 * s, 4), bone, x, y - len * 0.5, z, par);
+    }
+  };
   if (C) {
     const [rx, ry, rz, ty] = C.tor;
     P(ball(1), skin, 0, ty, 0).scale.set(rx * s, ry * s, rz * s);
-    const hd = new THREE.Group(); hd.position.set(0, C.hd[1] * s, 0.04 * s); body.add(hd); ud.head = hd;
+    const hd = new THREE.Group(); hd.position.set(0, C.hd[1] * s, (C.hz || 0.04) * s); body.add(hd); ud.head = hd;
     P(ball(C.hd[0]), skin, 0, 0, 0, hd).scale.y = C.hd[2];
     eyes(hd, C.hd[0] * s, 0, 2);
-    [-1, 1].forEach((sd) => { limb(sd, sd * C.sh[0], C.sh[1], 0, C.up, C.lo, 0.035); P(tube(0.045, 0.03, C.leg), skin, sd * 0.07, C.leg / 2, 0); });
+    if (form === "tall") {
+      grin(hd, C.hd[0], -C.hd[0] * 0.95, C.hd[0] * 0.62, 7, 0.03, 0.06, 0.006);
+      const nk = P(tube(0.03, 0.045, 0.5), skin, 0, 2.38, 0.07); nk.rotation.x = 0.32; // a long neck that hangs the head forward
+      for (let k = 0; k < 6; k++) { // ribs show through
+        const y = 1.15 + k * 0.17, f = Math.sqrt(Math.max(0.05, 1 - Math.pow((y - ty) / ry, 2)));
+        P(new THREE.BoxGeometry(rx * 2.15 * f * s, 0.016 * s, rz * 2.5 * f * s), dark, 0, y, 0);
+      }
+    } else grin(hd, C.hd[0], -C.hd[0] * 0.5, C.hd[0] * 0.78, 9, C.hd[0] * 0.3, 0.05, 0.012); // short: a head that is nearly all smile
+    [-1, 1].forEach((sd) => {
+      limb(sd, sd * C.sh[0], C.sh[1], 0, C.up, C.lo, form === "tall" ? 0.028 : 0.035);
+      P(tube(0.045, 0.03, C.leg), skin, sd * 0.07, C.leg / 2, 0);
+      if (form === "tall") P(new THREE.BoxGeometry(0.07 * s, 0.025 * s, 0.26 * s), dark, sd * 0.07, 0.012, 0.09); // long flat feet
+    });
     ud.top = C.hd[1] * s + C.hd[0] * s;
   } else if (form === "eyes") { // nothing but two eyes in the dark
     [-1, 1].forEach((sd) => { const e = P(ball(0.07), glow, sd * 0.12, 1.55, 0); e.scale.set(1.5, 0.7, 0.6); ud.eyes.push(e); });
+    for (let i = 0; i < 9; i++) { // and, below them, a crescent of small teeth
+      const t = (i / 8) * 2 - 1, c = P(new THREE.ConeGeometry(0.008 * s, 0.05 * s, 4), bone, t * 0.2, 1.36 + t * t * 0.07, 0); c.rotation.x = Math.PI;
+    }
     ud.top = 99;
   } else { // crawler: a low, wide body on four bent limbs with a cluster of eyes
-    P(ball(1), skin, 0, 0.3, 0).scale.set(0.4 * s, 0.17 * s, 0.5 * s);
-    const hd = new THREE.Group(); hd.position.set(0, 0.34 * s, 0.38 * s); body.add(hd); ud.head = hd;
+    P(ball(1), skin, 0, 0.42, 0).scale.set(0.4 * s, 0.17 * s, 0.5 * s);
+    for (let k = 0; k < 6; k++) { const z = -0.38 + k * 0.14, f = Math.sqrt(Math.max(0.05, 1 - Math.pow(z / 0.5, 2))); P(new THREE.ConeGeometry(0.03 * s, 0.14 * s, 4), dark, 0, 0.42 + 0.17 * f + 0.05, z); } // a ridge of spines
+    const hd = new THREE.Group(); hd.position.set(0, 0.46 * s, 0.38 * s); body.add(hd); ud.head = hd;
+    P(ball(0.2), skin, 0, 0, 0, hd).scale.set(1, 0.85, 1);
     eyes(hd, 0.2 * s, 0, 5);
-    [[-1, 0.28], [1, 0.28], [-1, -0.28], [1, -0.28]].forEach(([sd, z]) => limb(sd, sd * 0.3, 0.3, z, 0.35, 0.4, 0.03));
-    ud.top = 0.5 * s;
+    grin(hd, 0.2, -0.1, 0.13, 7, 0.02, 0.045, 0.008);
+    [[-1, 0.3], [1, 0.3], [-1, 0], [1, 0], [-1, -0.3], [1, -0.3]].forEach(([sd, z]) => limb(sd, sd * 0.3, 0.42, z, 0.5, 0.55, 0.026)); // six long jointed legs
+    ud.top = 0.65 * s;
   }
   const th = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1, 4), dark);
   th.visible = false; grp.add(th); ud.thread = th;
