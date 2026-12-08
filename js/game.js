@@ -109,7 +109,7 @@ function groundLit() {
   if (inApt2(p.x, p.z) && !state.flags.apt2Light) return false; // apartment 2 has its own wall switch
   if (levelOf(p.x) !== 0) return false;
   if (inApt2(p.x, p.z)) return !!(state.flags.powerOn && state.flags.apt2Light); // its own wall switch
-  return p.x < 11 && p.z >= 10 && p.z < DOOR_ROW; // the lobby; everything else is dark
+  return !state.flags.lobbyDead && p.x < 11 && p.z >= 10 && p.z < DOOR_ROW; // the lobby (until its lights die); everything else is dark
 }
 
 function currentLightRange() {
@@ -128,7 +128,9 @@ function isOutside() {
 
 let audioCtx = null;
 let masterGain = null;
+var caughtAnim = null; // (var: resetRun can run before the rest of the file has)
 let ambientGains = [];
+let muffleLp = null, muffleGain = null, dryBus = null, lastMuffle = false; // hiding muffles the world; your own breath and heartbeat stay dry
 let footstepTimer = 0;
 let noiseBuf = null;
 let lockedDoorBuffer = null; // the recorded locked-door rattle
@@ -148,7 +150,11 @@ function initAudio() {
     // one master gain in front of everything, so the volume slider covers every sound
     masterGain = audioCtx.createGain();
     masterGain.gain.value = state.settings.volume;
-    masterGain.connect(audioCtx.destination);
+    const realDest = audioCtx.destination;
+    muffleLp = audioCtx.createBiquadFilter(); muffleLp.type = "lowpass"; muffleLp.frequency.value = 22000; muffleLp.Q.value = 0.5;
+    muffleGain = audioCtx.createGain(); muffleGain.gain.value = 1;
+    masterGain.connect(muffleLp); muffleLp.connect(muffleGain); muffleGain.connect(realDest);
+    dryBus = audioCtx.createGain(); dryBus.gain.value = state.settings.volume; dryBus.connect(realDest);
     Object.defineProperty(audioCtx, "destination", { value: masterGain, configurable: true });
   } catch (e) {}
   noiseBuf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * 0.1), audioCtx.sampleRate);
@@ -332,6 +338,69 @@ function audioReady() {
 }
 
 const FOOTSTEP_VOL = 0.6; // lower = quieter footsteps (1 = the old level)
+// ---- placed sound: the creature's own steps and breath, panned left/right and dulled by distance and walls ----
+function applyHideMuffle(on) {
+  if (!audioCtx || !muffleLp || on === lastMuffle) return;
+  lastMuffle = on;
+  const t = audioCtx.currentTime;
+  muffleLp.frequency.setTargetAtTime(on ? 650 : 22000, t, 0.12); // in a locker the building sounds like it is behind a wall
+  muffleGain.gain.setTargetAtTime(on ? 0.78 : 1, t, 0.15);
+}
+function dryOut() { return dryBus || audioCtx.destination; }
+function spatialNode(x, z, vol) {
+  const p = yawObject.position, dx = x - p.x, dz = z - p.z, d = Math.max(0.6, Math.hypot(dx, dz)), yw = yawObject.rotation.y;
+  const g = audioCtx.createGain(); g.gain.value = vol / (1 + d * 0.38);
+  const lp = audioCtx.createBiquadFilter(); lp.type = "lowpass";
+  lp.frequency.value = Math.max(320, (hasLineOfSight(p.x, p.z, x, z) ? 5200 : 700) / (1 + d * 0.1));
+  lp.connect(g);
+  if (audioCtx.createStereoPanner) {
+    const pn = audioCtx.createStereoPanner();
+    pn.pan.value = Math.max(-0.9, Math.min(0.9, (dx * Math.cos(yw) - dz * Math.sin(yw)) / d));
+    g.connect(pn); pn.connect(audioCtx.destination);
+  } else g.connect(audioCtx.destination);
+  return lp;
+}
+// a heavy, wet footfall with a drag of claws: nothing like your own steps
+function playCreatureStep(x, z) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, out = spatialNode(x, z, 1.0);
+  const o = audioCtx.createOscillator(), og = audioCtx.createGain();
+  o.type = "sine"; o.frequency.setValueAtTime(82, t); o.frequency.exponentialRampToValueAtTime(36, t + 0.2);
+  og.gain.setValueAtTime(0.0001, t); og.gain.linearRampToValueAtTime(0.7, t + 0.012); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.26);
+  o.connect(og).connect(out); o.start(t); o.stop(t + 0.3);
+  [[600, 0.9, 0.0, 0.1, 0.22], [2400, 0.6, 0.09, 0.3, 0.07]].forEach(([f, q, off, dur, peak]) => { // the wet slap, then the scrape
+    const n = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+    n.buffer = noiseBuf; n.loop = true; bp.type = "bandpass"; bp.frequency.value = f * (0.9 + Math.random() * 0.2); bp.Q.value = q;
+    g.gain.setValueAtTime(0.0001, t + off); g.gain.linearRampToValueAtTime(peak, t + off + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + off + dur);
+    n.connect(bp).connect(g).connect(out); n.start(t + off); n.stop(t + off + dur + 0.05);
+  });
+}
+// a wet rasp with a low rattle under it; louder the closer it is
+function playCreatureBreath(x, z, near) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, out = spatialNode(x, z, 0.5 + near * 0.6);
+  const n = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  n.buffer = noiseBuf; n.loop = true; bp.type = "bandpass"; bp.Q.value = 1.6;
+  bp.frequency.setValueAtTime(420, t); bp.frequency.linearRampToValueAtTime(950, t + 0.55); bp.frequency.linearRampToValueAtTime(380, t + 1.3);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.3, t + 0.5); g.gain.linearRampToValueAtTime(0.0001, t + 0.7);
+  g.gain.linearRampToValueAtTime(0.2, t + 0.95); g.gain.linearRampToValueAtTime(0.0001, t + 1.35); // in... and out
+  n.connect(bp).connect(g).connect(out); n.start(t); n.stop(t + 1.4);
+  const r = audioCtx.createOscillator(), rg = audioCtx.createGain(), tr = audioCtx.createOscillator(), trg = audioCtx.createGain();
+  r.type = "sawtooth"; r.frequency.value = 48 + Math.random() * 10; tr.frequency.value = 17; trg.gain.value = 0.5; tr.connect(trg).connect(rg.gain);
+  rg.gain.setValueAtTime(0.0001, t); rg.gain.linearRampToValueAtTime(0.07, t + 0.6); rg.gain.linearRampToValueAtTime(0.0001, t + 1.3);
+  r.connect(rg).connect(out); r.start(t); tr.start(t); r.stop(t + 1.4); tr.stop(t + 1.4);
+}
+// your own breathing inside the locker: close and dry, quickening as the held breath runs out
+function playHideBreath(intense) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, n = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  n.buffer = noiseBuf; n.loop = true; bp.type = "bandpass"; bp.Q.value = 0.9;
+  bp.frequency.setValueAtTime(520, t); bp.frequency.linearRampToValueAtTime(880, t + 0.7); bp.frequency.linearRampToValueAtTime(480, t + 1.6);
+  const peak = 0.05 + 0.1 * intense;
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + 0.7); g.gain.linearRampToValueAtTime(0.0001, t + 0.95);
+  g.gain.linearRampToValueAtTime(peak * 0.7, t + 1.25); g.gain.linearRampToValueAtTime(0.0001, t + 1.7);
+  n.connect(bp).connect(g).connect(dryOut()); n.start(t); n.stop(t + 1.75);
+}
 function playFootstep(quiet) {
   if (!audioReady()) return;
   if (stepsBuffer) {
@@ -371,10 +440,39 @@ function playFootstep(quiet) {
 // A slow, rusty hinge: two sawtooth voices pushed through a resonant filter
 // that sweeps as the door turns, chopped by a fast stick-slip pulse, with a
 // latch click at the start and a soft thud when it comes to rest.
+function playDoorLayers(cfg) {
+  const k = cfg.creakGain || 1, t = audioCtx.currentTime, out = audioCtx.destination;
+  const tick = (at, f, dur, peak, hpf) => { // a short metal click
+    const n = audioCtx.createBufferSource(), hp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+    n.buffer = noiseBuf; n.loop = true; hp.type = "highpass"; hp.frequency.value = hpf;
+    g.gain.setValueAtTime(peak * k, at); g.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    n.connect(hp).connect(g).connect(out); n.start(at); n.stop(at + dur + 0.02);
+    const o = audioCtx.createOscillator(), og = audioCtx.createGain();
+    o.type = "square"; o.frequency.setValueAtTime(f, at); o.frequency.exponentialRampToValueAtTime(f * 0.6, at + dur);
+    og.gain.setValueAtTime(0.05 * k, at); og.gain.exponentialRampToValueAtTime(0.0001, at + dur);
+    o.connect(og).connect(out); o.start(at); o.stop(at + dur + 0.02);
+  };
+  if (cfg.closing) { // shutting: the leaf swings home, meets the frame with a firm thud, and the latch clicks in
+    const ct = t + 1.3 / Math.max(0.6, Math.min(1.4, cfg.creak || 1)), co = audioCtx.createOscillator(), cg = audioCtx.createGain();
+    co.type = "sine"; co.frequency.setValueAtTime(95, ct); co.frequency.exponentialRampToValueAtTime(38, ct + 0.22);
+    cg.gain.setValueAtTime(0.0001, ct); cg.gain.linearRampToValueAtTime(0.4 * k, ct + 0.01); cg.gain.exponentialRampToValueAtTime(0.0001, ct + 0.3);
+    co.connect(cg).connect(out); co.start(ct); co.stop(ct + 0.34);
+    tick(ct, 800, 0.1, 0.18, 700); tick(ct + 0.06, 1900, 0.035, 0.14, 2600);
+    return;
+  }
+  tick(t, 1900, 0.035, 0.16, 2600); tick(t + 0.055, 1100, 0.05, 0.12, 1800); // the latch lets go: tk... tk
+  const at = t + 0.85 / Math.max(0.6, Math.min(1.4, cfg.creak || 1)); // the leaf meets its stop: a soft wooden bump and a rattle in the frame
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = "sine"; o.frequency.setValueAtTime(105, at); o.frequency.exponentialRampToValueAtTime(42, at + 0.2);
+  g.gain.setValueAtTime(0.0001, at); g.gain.linearRampToValueAtTime(0.26 * k, at + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.28);
+  o.connect(g).connect(out); o.start(at); o.stop(at + 0.32);
+  tick(at + 0.02, 700, 0.14, 0.05, 900);
+}
 function playDoorCreak(door) {
   loudT = Math.max(loudT, 0.9);
   if (!audioReady()) return;
   const cfg = typeof door === "number" ? { creak: door } : door || {};
+  if (!cfg.noLayers) try { playDoorLayers(cfg); } catch (e) {}
   if (doorCreakBuffer) {
     // Same recording for every door, but each door shifts its speed (heavier
     // doors slower and lower), darkens or brightens it, changes its loudness and
@@ -484,7 +582,7 @@ function playHeartbeat(strength) {
     g.gain.setValueAtTime(0.0001, t + off);
     g.gain.linearRampToValueAtTime(peak, t + off + 0.02);
     g.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.16);
-    o.connect(g).connect(audioCtx.destination);
+    o.connect(g).connect(dryOut());
     o.start(t + off);
     o.stop(t + off + 0.2);
   });
@@ -692,6 +790,8 @@ function showScreen(id) {
 // ---- title screen -----------------------------------------------------------
 
 function resetRun() {
+  if (caughtAnim) { camera.rotation.x = 0; camera.rotation.z = 0; }
+  caughtAnim = null; stepZ = 0;
   state.transition = null;
   elevAnim = null;
   state.flags = {};
@@ -866,6 +966,7 @@ function applySettings() {
   renderer.toneMappingExposure = 1.25 * b;
   ambientLight.intensity = 0.14 * b;
   if (masterGain) masterGain.gain.value = state.settings.volume;
+  if (dryBus) dryBus.gain.value = state.settings.volume;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * [1, 0.75, 0.5][state.settings.res || 0]); // sharpness
   try { resizeRenderer(); } catch (e) {} // (not ready yet while the page is still loading)
 }
@@ -1086,6 +1187,15 @@ camera.add(flashlightLight);
 camera.add(flashlightLight.target);
 flashlightLight.target.position.set(0, 0, -1);
 
+// soft spill: a wide, dim cone around the beam so walls beside it are faintly readable, not a black void
+const flashSpill = new THREE.SpotLight(0xffe6c0, 0, 12, 1.0, 1.0, 2);
+flashSpill.position.set(0, 0, 0);
+camera.add(flashSpill);
+camera.add(flashSpill.target);
+flashSpill.target.position.set(0, 0, -1);
+// bounce: light that comes back off whatever the beam hits (far hall wall, floor, a door), so rooms and corridors fill in
+const flashBounce = new THREE.PointLight(0xffdcae, 0, 9, 2);
+scene.add(flashBounce);
 const FLASHLIGHT_MAX_INTENSITY = 30; // tight beam with real falloff, so it needs more punch
 const FLASHLIGHT_RAMP_SPEED = 160; // intensity/second — about a tenth of a second, so on/off feels instant
 let flashlightCurrentIntensity = 0;
@@ -1384,14 +1494,16 @@ function swingImpact() {
   }
 }
 
+var heldLift = 0; // in a locker the held item rises into the gap you can see through
 function updateHeldFlashlight(dt) {
+  heldLift += ((state.hiding ? 1 : 0) - heldLift) * Math.min(1, dt * 8);
   if (state.reach) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
   heldAxe.visible = state.held === "axe" && !!state.inventory.axe;
   if (heldAxe.visible) {
     if (state.swing) updateSwing(dt);
     else {
       heldBobTime += dt * 2;
-      heldAxe.position.y = -0.2 + Math.sin(heldBobTime) * 0.004;
+      heldAxe.position.y = -0.2 + 0.09 * heldLift + Math.sin(heldBobTime) * 0.004;
     }
   } else state.swing = null;
   heldFlashlight.visible = state.held === "flashlight" && !!state.inventory.flashlight;
@@ -1399,7 +1511,7 @@ function updateHeldFlashlight(dt) {
   const moving = keys.has("w") || keys.has("a") || keys.has("s") || keys.has("d");
   heldBobTime += dt * (moving ? 9 : 1.6);
   const amp = moving ? 0.008 : 0.002;
-  heldFlashlight.position.y = -0.15 + Math.sin(heldBobTime) * amp;
+  heldFlashlight.position.y = -0.15 + 0.065 * heldLift + Math.sin(heldBobTime) * amp;
   heldFlashlight.position.x = 0.17 + Math.cos(heldBobTime * 0.5) * amp;
   const k = Math.max(0, Math.min(1, flashlightCurrentIntensity / FLASHLIGHT_MAX_INTENSITY));
   heldLensMat.color.setRGB(0.16 + 0.84 * k, 0.2 + 0.77 * k, 0.21 + 0.55 * k);
@@ -2489,6 +2601,7 @@ function buildWorld() {
 // Ceiling fluorescent tubes on the ground floor, switched on by the breaker.
 let fluoLights = [];
 let fluoTimer = 0;
+var fluoTubeMat = null;
 const FLUORESCENTS = [
   [3.5, 11.5], [8.0, 11.5], // the lobby is the only lit room on the ground floor; the hallway and flats stay dark
 ];
@@ -2542,8 +2655,9 @@ function addFluorescents() {
   const px = yawObject.position.x;
   if (px >= 21) return;
   // the lobby tubes are always on; the only flat tube is apartment 2's, and only once its wall switch is flipped
-  const spots = FLUORESCENTS.map(([x, z]) => [x, z, 20, 14]).concat(state.flags.powerOn && state.flags.apt2Light ? [[APT_DEFS.find((a) => a.id === "apt2").ox + 1.5, 2.0, 9, 5]] : []);
+  const spots = (state.flags.lobbyDead ? [] : FLUORESCENTS).map(([x, z]) => [x, z, 20, 14]).concat(state.flags.powerOn && state.flags.apt2Light ? [[APT_DEFS.find((a) => a.id === "apt2").ox + 1.5, 2.0, 9, 5]] : []);
   const tubeMat = new THREE.MeshBasicMaterial({ color: 0xeaf6e0 });
+  fluoTubeMat = tubeMat;
   spots.forEach(([x, z, power, reach]) => {
     addBox(1.3, 0.05, 0.22, x, WALL_HEIGHT - 0.03, z, 0x9a9a96); // housing
     const tube = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.03, 0.12), tubeMat);
@@ -3152,26 +3266,30 @@ function playScoreBeat(vol) {
 }
 let lastEventKind = "";
 let lastScareT = -999;
-function markScare() { lastScareT = performance.now() / 1000; if (typeof dir !== "undefined") { dir.heat += 0.25; dir.quiet = Math.max(dir.quiet, 18 + Math.random() * 20); dir.calmFor = 0; } if (typeof joltCamera === "function" && state.phase === "explore") joltCamera(0.7); }
+var fakeoutAt = 0;
+function markScare() { lastScareT = performance.now() / 1000; try { threatHit(0.7); } catch (e) {} if (Math.random() < 0.3) fakeoutAt = lastScareT + 10 + Math.random() * 8; /* sometimes a false alarm follows */ if (typeof dir !== "undefined") { dir.heat += 0.25; dir.quiet = Math.max(dir.quiet, 18 + Math.random() * 20); dir.calmFor = 0; } if (typeof joltCamera === "function" && state.phase === "explore") joltCamera(0.7); }
 function sinceScare() { return performance.now() / 1000 - lastScareT; }
 // a heavy door shutting somewhere far off in the building
 function playDistantSlam() {
   if (!audioReady()) return;
   const t = audioCtx.currentTime;
-  [[0, 0.2], [0.18, 0.08]].forEach(([off, gain]) => {
-    const n = audioCtx.createBufferSource();
-    const lp = audioCtx.createBiquadFilter();
-    const g = audioCtx.createGain();
-    n.buffer = noiseBuf;
-    n.loop = true;
-    lp.type = "lowpass";
-    lp.frequency.value = 260;
-    g.gain.setValueAtTime(gain, t + off);
-    g.gain.exponentialRampToValueAtTime(0.0001, t + off + 0.6);
-    n.connect(lp).connect(g).connect(audioCtx.destination);
-    n.start(t + off);
-    n.stop(t + off + 0.7);
-  });
+  const out = audioCtx.createGain(); out.gain.value = 1;
+  const lp0 = audioCtx.createBiquadFilter(); lp0.type = "lowpass"; lp0.frequency.value = 900; // far away, through walls
+  out.connect(lp0);
+  if (audioCtx.createStereoPanner) { const pn = audioCtx.createStereoPanner(); pn.pan.value = (Math.random() < 0.5 ? -1 : 1) * (0.4 + Math.random() * 0.4); lp0.connect(pn); pn.connect(audioCtx.destination); } else lp0.connect(audioCtx.destination);
+  const burst = (off, f, type, dur, peak) => {
+    const n = audioCtx.createBufferSource(), fl = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+    n.buffer = noiseBuf; n.loop = true; fl.type = type; fl.frequency.value = f;
+    g.gain.setValueAtTime(peak, t + off); g.gain.exponentialRampToValueAtTime(0.0001, t + off + dur);
+    n.connect(fl).connect(g).connect(out); n.start(t + off); n.stop(t + off + dur + 0.05);
+  };
+  const o = audioCtx.createOscillator(), og = audioCtx.createGain();
+  o.type = "sine"; o.frequency.setValueAtTime(72, t); o.frequency.exponentialRampToValueAtTime(30, t + 0.4);
+  og.gain.setValueAtTime(0.0001, t); og.gain.linearRampToValueAtTime(0.5, t + 0.01); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+  o.connect(og).connect(out); o.start(t); o.stop(t + 0.55); // the impact
+  burst(0, 700, "bandpass", 0.12, 0.34); // the crack of wood on its frame
+  burst(0.06, 2200, "highpass", 0.4, 0.07); // the frame rattling
+  [[0.35, 0.16], [0.75, 0.1], [1.25, 0.06]].forEach(([off, pk]) => burst(off, 200, "lowpass", 0.7, pk)); // the hall carrying it away
 }
 // slow footsteps on the floor above: they cross the ceiling, then stop
 function playOverhead() {
@@ -3194,12 +3312,14 @@ function playOverhead() {
   }
 }
 function updateMusic(dt) {
+  if (audioCtx) applyHideMuffle(!!state.hiding);
   if (!audioReady() || state.phase !== "explore" && state.phase !== "breaker") return;
   ensureMusicBus();
   if (!musicBus) return;
   const tension = typeof entityTension === "number" ? entityTension : 0;
   const lvl = levelOf(yawObject.position.x);
   const dark = !state.flags.powerOn || lvl === 2 ? 1 : 0.55;
+  updateThreatMusic(dt, tension);
   // music box notes, sparser when it's quiet and busier as the thing closes in
   musicTimer -= dt;
   if (musicTimer <= 0) {
@@ -3207,11 +3327,12 @@ function updateMusic(dt) {
     const chord = MUSIC_CHORDS[Math.floor(musicStep / 4) % MUSIC_CHORDS.length];
     if (musicStep % 4 === 0) musicSwell(chord, t, 0.05 * dark, 7);
     const n = MUSIC_SCALE[Math.floor(Math.random() * MUSIC_SCALE.length)] * (Math.random() < 0.25 ? 2 : 1);
-    if (Math.random() < 0.8) musicNote(n, t, 0.09 * dark, 2.6);
+    if (Math.random() < 0.8 && tension < 0.7) musicNote(n, t, 0.09 * dark, 2.6); // the sweet notes drop out when it is on you
     if (tension > 0.4 && Math.random() < 0.5) musicNote(n * 1.06, t + 0.12, 0.05, 1.6); // a note a semitone off
     musicStep++;
     musicTimer = (2.4 - tension * 1.6) * (0.7 + Math.random() * 0.8);
   }
+  if (fakeoutAt && performance.now() / 1000 >= fakeoutAt && state.phase === "explore" && !state.hiding && !directorBusy() && state.flags.entitySeen) { fakeoutAt = 0; playFakeout(); }
   // things in the building: a slam far off, footsteps overhead, a knock in the pipes, a light stutter.
   // Random kind and timing each run, never right after a real scare, and never the same thing twice in a row.
   eventTimer -= dt;
@@ -3220,7 +3341,7 @@ function updateMusic(dt) {
     const kinds = ["slam", "knock", "skitter", "dark", "sting", "steps", "creak", "musicbox", "moan", "scrape", "breath"].filter((k) => k !== lastEventKind && !(k === "steps" && lv === 2) && directorAllow(k));
     if (sinceScare() < 12 || !kinds.length) eventTimer = 4 + Math.random() * 4;
     else {
-      eventTimer = Math.random() < 0.3 ? 9 + Math.random() * 9 : 22 + Math.random() * 34 - tension * 12; // sometimes close together, sometimes a long silence
+      eventTimer = Math.random() < 0.12 ? 55 + Math.random() * 30 : Math.random() < 0.3 ? 9 + Math.random() * 9 : 22 + Math.random() * 34 - tension * 12; // sometimes close together, sometimes a long silence
       const k = kinds[Math.floor(Math.random() * kinds.length)];
       lastEventKind = k;
       directorSpend(k);
@@ -3229,7 +3350,7 @@ function updateMusic(dt) {
       else if (k === "skitter") playSkitter();
       else if (k === "dark") { scareBlackout = 0.35 + Math.random() * 0.3; joltCamera(0.4); }
       else if (k === "steps") playOverhead();
-      else if (k === "creak") playDoorCreak({ creak: 0.7, creakGain: 0.35, creakTone: 1500 });
+      else if (k === "creak") playDoorCreak({ creak: 0.7, creakGain: 0.35, creakTone: 1500, noLayers: true });
       else if (k === "musicbox") playMusicBox();
       else if (k === "moan") playMoan();
       else if (k === "scrape") playScrape();
@@ -3239,6 +3360,78 @@ function updateMusic(dt) {
   }
 }
 
+
+// ---- threat music: it tells you something is there before you see it ----
+var threatPrev = 0, threatPulseT = 0, riserCool = 0, hitCool = 0;
+function updateThreatMusic(dt, tension) {
+  riserCool -= dt; hitCool -= dt;
+  if (tension > 0.16 && threatPrev <= 0.16 && riserCool <= 0) { playRiser(); riserCool = 9; } // it has noticed you
+  if (tension > 0.2) {
+    threatPulseT -= dt;
+    if (threatPulseT <= 0) { playDreadPulse(tension); threatPulseT = 1.15 - tension * 0.75; } // quickens as it closes
+  } else threatPulseT = 0.2;
+  if (threatPrev > 0.4 && tension < 0.08 && state.phase === "explore") playRelief(); // it lost you
+  threatPrev = tension;
+}
+function threatHit(k) {
+  if (!audioReady() || hitCool > 0 || state.phase !== "explore") return;
+  hitCool = 1.5;
+  const t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = "sine";
+  o.frequency.setValueAtTime(95, t);
+  o.frequency.exponentialRampToValueAtTime(30, t + 0.8);
+  g.gain.setValueAtTime(0.3 * k, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + 0.9);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(t); o.stop(t + 0.95);
+  [233.1, 246.9, 277.2, 329.6].forEach((f) => { // a dissonant cluster
+    const c = audioCtx.createOscillator(), cg = audioCtx.createGain(), lp = audioCtx.createBiquadFilter();
+    c.type = "sawtooth"; c.frequency.value = f;
+    lp.type = "lowpass"; lp.frequency.setValueAtTime(2400, t); lp.frequency.exponentialRampToValueAtTime(300, t + 1.3);
+    cg.gain.setValueAtTime(0.035 * k, t);
+    cg.gain.exponentialRampToValueAtTime(0.0001, t + 1.4);
+    c.connect(lp).connect(cg).connect(audioCtx.destination);
+    c.start(t); c.stop(t + 1.45);
+  });
+}
+function playRiser() {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, d = 2.2;
+  const lp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  lp.type = "lowpass";
+  lp.frequency.setValueAtTime(300, t);
+  lp.frequency.exponentialRampToValueAtTime(3000, t + d);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.07, t + d);
+  g.gain.linearRampToValueAtTime(0.0001, t + d + 0.08);
+  lp.connect(g).connect(audioCtx.destination);
+  [1, 1.012].forEach((m) => {
+    const o = audioCtx.createOscillator();
+    o.type = "sawtooth";
+    o.frequency.setValueAtTime(110 * m, t);
+    o.frequency.exponentialRampToValueAtTime(440 * m, t + d);
+    o.connect(lp); o.start(t); o.stop(t + d + 0.1);
+  });
+}
+function playDreadPulse(k) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime;
+  [[52, 0.16], [73.4, 0.05]].forEach(([f, v]) => { // a low thump with a tritone-ish grind over it
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(f * 1.4, t); o.frequency.exponentialRampToValueAtTime(f, t + 0.12);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(v * k, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t); o.stop(t + 0.55);
+  });
+}
+function playRelief() {
+  if (!audioReady()) return;
+  ensureMusicBus();
+  if (musicBus) musicSwell(MUSIC_CHORDS[0], audioCtx.currentTime + 0.1, 0.06, 5); // the pressure lets go
+}
 
 // ---- the director: a tension budget so scares come in waves, with guaranteed quiet between them ----
 // Every optional scare (ambient events, watchers, eyes) asks permission. Big ones spend a lot of "heat" and start a lull.
@@ -3283,7 +3476,20 @@ function joltCamera(mag) {
   joltT = 0;
   joltMag = Math.max(joltMag * Math.exp(-joltT * 7), mag || 1);
 }
+var stepZ = 0; // the camera pushes in as you step into a locker, and out as you leave
+let swayX = 0, swayY = 0, lastYaw = null, lastPitch = 0;
+// the beam trails a fast turn and settles back, and sways a little with every step
+function updateFlashSway(dt) {
+  const yaw = yawObject.rotation.y, pit = camera.rotation.x;
+  if (lastYaw === null) { lastYaw = yaw; lastPitch = pit; }
+  let dy = yaw - lastYaw; if (dy > Math.PI) dy -= 2 * Math.PI; if (dy < -Math.PI) dy += 2 * Math.PI;
+  const dp = pit - lastPitch; lastYaw = yaw; lastPitch = pit;
+  swayX = Math.max(-0.3, Math.min(0.3, swayX + dy * 1.0)); swayY = Math.max(-0.3, Math.min(0.3, swayY - dp * 1.0));
+  const k = Math.exp(-dt * 8); swayX *= k; swayY *= k;
+  flashlightLight.target.position.set(swayX + Math.sin(bobPhase) * 0.03 * bobAmp, swayY + Math.sin(bobPhase * 2) * 0.02 * bobAmp, -1);
+}
 function updateJolt(dt) {
+  stepZ *= Math.exp(-dt * 9); camera.position.z = Math.abs(stepZ) < 0.002 ? 0 : stepZ;
   camera.rotation.x -= joltAppliedP; camera.position.y -= joltAppliedY;
   joltAppliedP = joltAppliedY = 0;
   if (joltT > 1.4) { joltMag = 0; return; }
@@ -5476,7 +5682,7 @@ const WALK_ACCEL = 11; // how quickly you reach full speed / stop
 const SPRINT_MULT = 1.6;
 let moveVX = 0;
 let moveVZ = 0;
-let bobPhase = 0;
+let bobPhase = 0, leanZ = 0;
 let bobAmp = 0;
 let sprintK = 0, sprintRun = 0;
 let sprintTime = 0, bedTick = 0;
@@ -5551,7 +5757,9 @@ function tryMovePlayer(dt) {
   breathT += dt;
   camera.position.y = Math.sin(bobPhase * 2) * 0.032 * bobAmp + Math.sin(breathT * 1.3) * 0.004;
   camera.position.x = Math.sin(bobPhase) * 0.022 * bobAmp;
-  camera.rotation.z = Math.sin(bobPhase) * 0.005 * bobAmp;
+  const lat = moveVX * Math.cos(yawObject.rotation.y) - moveVZ * Math.sin(yawObject.rotation.y); // sideways speed
+  leanZ += ((-lat / MOVE_SPEED) * 0.022 - leanZ) * Math.min(1, dt * 7);
+  camera.rotation.z = Math.sin(bobPhase) * 0.005 * bobAmp + leanZ; // a slight lean into a sidestep
   const fov = 75 + 6 * sprintK;
   if (Math.abs(camera.fov - fov) > 0.05) {
     camera.fov = fov;
@@ -5572,18 +5780,21 @@ function checkJohnRoom() {
   }
 }
 
+const doorVel = {};
+var doorFastUntil = {}; // a door that is slammed shut swings fast, once
 function updateDoorAnimation(dt) {
   doorList().forEach((door) => {
     const pivot = doorPivots[door.id];
     if (!pivot) return;
     const target = isDoorOpen(door) ? (door.openAngle !== undefined ? door.openAngle : DOOR_OPEN_ANGLE) : 0;
-    const current = pivot.rotation.y;
-    if (Math.abs(target - current) < 0.001) {
-      pivot.rotation.y = target;
-      return;
-    }
-    const step = DOOR_OPEN_SPEED * (door.creak || 1) * dt; // heavier doors swing slower, matching their creak
-    pivot.rotation.y = target > current ? Math.min(target, current + step) : Math.max(target, current - step);
+    let cur = pivot.rotation.y, v = doorVel[door.id] || 0;
+    if (Math.abs(target - cur) < 0.002 && Math.abs(v) < 0.02) { pivot.rotation.y = target; doorVel[door.id] = 0; return; }
+    // critically damped: the leaf is slow to start, gathers weight, then eases into its stop. Heavier doors (lower creak) swing slower.
+    const closing = target === 0, slammed = closing && (doorFastUntil[door.id] || 0) > performance.now();
+    const w = 6.5 * (door.creak || 1) * (closing ? (slammed ? 2.4 : 0.6) : 1), n = Math.max(1, Math.ceil(dt / 0.016)), h = dt / n; // you ease a door shut, slower than you swing it open
+    const lo = Math.min(0, target), hi = Math.max(0, target);
+    for (let i = 0; i < n; i++) { v += (w * w * (target - cur) - 2 * w * v) * h; cur += v * h; if (cur < lo || cur > hi) { cur = Math.max(lo, Math.min(hi, cur)); v = 0; } }
+    pivot.rotation.y = cur; doorVel[door.id] = v;
   });
 }
 
@@ -5960,30 +6171,27 @@ function updateFlashlight(dt) {
 
   let targetIntensity = hasFlashlightOn() && scareBlackout <= 0 ? FLASHLIGHT_MAX_INTENSITY * beamScale : 0;
 
-  // under 25% it blinks now and then, so you know it's running out
-  if (hasFlashlightOn() && state.batteryLevel < 25) {
+  // a healthy battery never flickers. Below 40% it starts to misbehave, and the lower it gets the more often and the harder:
+  // a single shallow dip now and then, then proper blinks, then constant stutter and near-blackouts at the end.
+  const low = hasFlashlightOn() ? Math.max(0, Math.min(1, (40 - state.batteryLevel) / 40)) : 0; // 0 at 40% or more, 1 when empty
+  if (low > 0) {
     lowBattTimer -= dt;
     if (lowBattTimer <= 0) {
-      lowBattTimer = 2.5 + Math.random() * 3 - (25 - state.batteryLevel) * 0.08;
+      lowBattTimer = (16 - 14 * low) * (0.6 + Math.random() * 0.8); // about 16 s apart at 40%, about 2 s apart at the end
       lowBattBlink = 0.32;
     }
     if (lowBattBlink > 0) {
       lowBattBlink -= dt;
-      // two quick drops of the beam
       const ph = 0.32 - lowBattBlink;
-      if (ph < 0.08 || (ph > 0.15 && ph < 0.23)) targetIntensity *= 0.04;
+      if (low < 0.3) { if (ph < 0.08) targetIntensity *= 0.35; } // one soft dip
+      else if (ph < 0.08 || (ph > 0.15 && ph < 0.23)) targetIntensity *= 0.04; // two quick drops of the beam
     }
-  } else lowBattBlink = 0;
-  if (hasFlashlightOn() && state.batteryLevel < 20) {
     flashlightFlickerTimer += dt;
     if (flashlightFlickerTimer > 0.07) {
       flashlightFlickerTimer = 0;
-      const flickerChance = (20 - state.batteryLevel) / 20;
-      if (Math.random() < flickerChance * 0.65) {
-        targetIntensity *= 0.1 + Math.random() * 0.3;
-      }
+      if (low > 0.35 && Math.random() < ((low - 0.35) / 0.65) * 0.65) targetIntensity *= 0.1 + Math.random() * 0.3; // stutter, constant near the end
     }
-  }
+  } else lowBattBlink = 0;
 
   const diff = targetIntensity - flashlightCurrentIntensity;
   const step = FLASHLIGHT_RAMP_SPEED * dt;
@@ -5994,8 +6202,34 @@ function updateFlashlight(dt) {
   flashlightLight.distance = inCellar ? 26 : 18;
   flashlightLight.intensity = flashlightCurrentIntensity * (inCellar ? 1.3 : 1);
 
+  // spill + bounce follow the beam's real output (so flicker and low battery affect them too)
+  const outK = flashlightCurrentIntensity / FLASHLIGHT_MAX_INTENSITY; // 0..~1 (beamScale included)
+  flashSpill.intensity = outK * (inCellar ? 2.2 : 1.6) * (0.5 + 0.5 * beamScale);
+  flashSpill.distance = inCellar ? 14 : 10;
+  bounceTick -= dt;
+  if (bounceTick <= 0) {
+    bounceTick = 0.07;
+    try {
+      camera.getWorldPosition(_bmO); camera.getWorldDirection(_bmD);
+      let hd = 22;
+      for (let t = 0.3; t < 22; t += 0.25) {
+        const x = _bmO.x + _bmD.x * t, y = _bmO.y + _bmD.y * t, z = _bmO.z + _bmD.z * t;
+        if (y < 0.05 || y > WALL_HEIGHT || isWall(x, z)) { hd = t; break; }
+      }
+      bounceDist = hd;
+    } catch (e) { bounceDist = 8; }
+  }
+  if (!_bmO || !_bmD) return updateBatteryHud();
+  const bd = Math.max(0.6, bounceDist - 0.7); // sit just off the surface, toward you
+  flashBounce.position.set(_bmO.x + _bmD.x * bd, Math.max(0.4, Math.min(WALL_HEIGHT - 0.3, _bmO.y + _bmD.y * bd)), _bmO.z + _bmD.z * bd);
+  // longer throws (a hallway) bounce more; a wall right in your face bounces little so it never blooms
+  const throwK = Math.min(1, bounceDist / 9) * 0.8 + 0.2;
+  flashBounce.intensity += (outK * 2.6 * throwK * (inCellar ? 1.3 : 1) - flashBounce.intensity) * Math.min(1, dt * 10);
+  flashBounce.distance = Math.min(12, 5 + bounceDist * 0.35);
+
   updateBatteryHud();
 }
+let bounceTick = 0, bounceDist = 8;
 
 // change batteries: the quick key (R) or Use in the inventory
 function useBatteries() {
@@ -6129,8 +6363,10 @@ function nearestInteractable() {
   FIXTURES.forEach((f) => {
     const d = Math.hypot(f.x - px, f.y + 0.5 - py);
     if (d < 1.4 && d < doorDist) {
+      const label = f.id === "elevator" && state.flags.elevatorStuck ? "" : f.label;
+      if (label === "" && doorTarget) return; // a dead fixture never takes the prompt from a door
       doorDist = d;
-      doorTarget = { type: "fixture", id: f.id, label: f.id === "elevator" && state.flags.elevatorStuck ? "" : f.label };
+      doorTarget = { type: "fixture", id: f.id, label };
     }
   });
   HOTSPOTS.forEach((h) => {
@@ -6139,7 +6375,7 @@ function nearestInteractable() {
     if (d < 1.4 && d < doorDist) {
       let label = h.label;
       if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "" : "Take Key") : "Search Drawer";
-      if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Open Breaker Panel";
+      if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Power On";
       if (h.id === "boards") label = ""; // no prompt: you have to try things
       if (h.loot && (state.flags.looted || {})[h.id]) label = ""; // already searched
       if (h.loot && isDoorSpot(spotOf(h))) label = (state.flags.doorsOpenA || {})[h.id] ? "Close" : h.label;
@@ -6148,7 +6384,9 @@ function nearestInteractable() {
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
       if (h.elevatorDown && state.inventory.elevKey) label = "Use Elevator Key";
       if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
-      if (label === "" && (h.loot || h.lightSwitch)) return; // already searched or used: it must not steal the prompt from the door beside it
+      // A hotspot with no prompt (already searched, used, pulled, or not ready) must not hide a door or a locker
+      // that is nearby. The boards are the one silent hotspot that still has to work, and only when no door is in reach.
+      if (label === "" && !(h.id === "boards" && !doorTarget)) return;
       doorDist = d;
       doorTarget = { type: "hotspot", id: h.id, label };
     }
@@ -6332,7 +6570,7 @@ function handleInteract(pre) {
       }
       if (door.isFront) state.frontDoorOpen = false;
       else state.doorsOpen[door.id] = false;
-      playDoorCreak(door);
+      playDoorCreak(Object.assign({}, door, { closing: true }));
       return;
     }
     if (door.isFront) {
@@ -6345,7 +6583,6 @@ function handleInteract(pre) {
       if (door.locked) playClick(); // key turning
       state.doorsOpen[door.id] = true;
       playDoorCreak(door);
-      setTimeout(() => hintOnce("closeDoor", "You can shut doors behind you: face an open door and press " + kn("interact") + ". It can't open them."), 2200);
       if (door.id === "hallDoor" && state.entity.mode === "idle") {
         state.entity.mode = "waiting";
         state.entity.timer = ENTITY_SPAWN_DELAY;
@@ -6392,7 +6629,7 @@ function handleInteract(pre) {
       setTimeout(() => openPaper(RADIO_PAPER), 700);
     } else if (h.id === "breaker") {
       if (state.flags.powerOn) addLog("The power is on.");
-      else openBreaker();
+      else flipPowerSwitch();
     } else if (h.exit) {
       const pt = PORTALS.find((p) => p.door === h.exit);
       playDoorCreak(DOORS.find((dr) => dr.id === h.exit));
@@ -7388,6 +7625,7 @@ function openBreaker() {
     e.path = null;
     e.repath = 0;
     state.flags.entitySeen = true;
+    state.flags.hunts = (state.flags.hunts || 0) + 1; // the first two hunts are easier to win
   } else {
     e.mode = "gone"; // nothing can reach you right now; only the clock is left
     e.timer = 99;
@@ -7438,6 +7676,29 @@ function updateBreaker(dt) {
     caughtByEntity();
   }
 }
+// one switch: the whole building powers up, then the cellar's own supply dies five seconds later
+function flipPowerSwitch() {
+  if (state.flags.powerOn) return;
+  restorePower();
+  const lamp = new THREE.PointLight(0xffe9c0, 1.6, 14, 2);
+  lamp.position.set(52.0, 2.4, 5.5);
+  worldGroup.add(lamp);
+  const t0 = performance.now();
+  const tick = () => {
+    if (!lamp.parent) return;
+    const t = (performance.now() - t0) / 1000;
+    if (t < 4.0) lamp.intensity = 1.6;
+    else if (t < 5.0) lamp.intensity = Math.random() < 0.5 ? 1.6 : 0.15 + Math.random() * 0.3; // it stutters
+    else {
+      worldGroup.remove(lamp);
+      playClick();
+      setTimeout(playKnock, 150);
+      return;
+    }
+    setTimeout(tick, 60);
+  };
+  tick();
+}
 function restorePower() {
   state.flags.powerOn = true;
   if (state.entity.mode === "active") {
@@ -7481,7 +7742,42 @@ function caughtByEntity(cause) {
   setFear(1);
   entityTension = 0;
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+  startCaughtAnim(); // it lunges, you go down, then the screen
+}
+// the catch: you whip round to face it, it lunges, and you collapse; the death screen follows
+function startCaughtAnim() {
+  const e = state.entity;
+  const a = { t: 0, yaw0: yawObject.rotation.y, pit0: camera.rotation.x, y0: camera.position.y, ex: e.x, ez: e.z, has: !!entityGroup.visible, shown: false };
+  caughtAnim = a;
+  setTimeout(() => showCaughtOverlay(a), 1800); // in case the loop is not running
+}
+function showCaughtOverlay(a) {
+  if (caughtAnim !== a || a.shown) return;
+  a.shown = true;
   document.getElementById("caught-overlay").classList.remove("hidden");
+}
+function updateCaughtAnim(dt) {
+  const a = caughtAnim;
+  if (!a || a.shown) return;
+  a.t += dt;
+  const c = (x) => Math.max(0, Math.min(1, x)), ease = (x) => x * x * (3 - 2 * x), p = yawObject.position;
+  if (a.has) {
+    const k = ease(c(a.t / 0.3));
+    let dyaw = Math.atan2(p.x - a.ex, p.z - a.ez) - a.yaw0;
+    while (dyaw > Math.PI) dyaw -= 2 * Math.PI; while (dyaw < -Math.PI) dyaw += 2 * Math.PI;
+    yawObject.rotation.y = a.yaw0 + dyaw * k;
+    camera.rotation.x = a.pit0 + (0.3 - a.pit0) * k; // you look up at it
+    const l = ease(c(a.t / 0.35)), d0 = Math.hypot(p.x - a.ex, p.z - a.ez) || 1, d = Math.max(0.45, d0 * (1 - l) + 0.45 * l);
+    const ux = (a.ex - p.x) / d0, uz = (a.ez - p.z) / d0;
+    entityGroup.position.set(p.x + ux * d, 0, p.z + uz * d); // it closes the last metres in a lunge
+    entityGroup.rotation.y = Math.atan2(-ux, -uz);
+    entityGroup.visible = true;
+    try { animateEntity(dt, 5, 1, false); } catch (e) {}
+  }
+  const f = ease(c((a.t - 0.35) / 0.55)); // your legs go
+  camera.position.y = a.y0 - 1.0 * f;
+  camera.rotation.z = 0.8 * f * (a.yaw0 >= 0 ? 1 : -1);
+  if (a.t > 1.2) showCaughtOverlay(a);
 }
 
 // Move with wall collision (per axis, like the player), so it can never end up inside a wall.
@@ -7567,7 +7863,7 @@ function updateEntity(dt) {
     if (!e.wasBeam) playFreeze();
   } else e.stare = Math.max(0, (e.stare || 0) - dt * 0.6);
   e.wasBeam = inBeam;
-  if (e.stare >= ENTITY_STARE_LIMIT) {
+  if (e.stare >= ((state.flags.hunts || 0) <= 2 ? 6.5 : ENTITY_STARE_LIMIT)) {
     e.stare = 0;
     e.mode = "vanishing";
     e.timer = 0.9;
@@ -7596,7 +7892,7 @@ function updateEntity(dt) {
     else e.chase = Math.max(0, (e.chase || 0) - dt);
     if (e.chase > 0) {
       e.react = Math.max(0, (e.react || 0) - dt);
-      speed = Math.max(speed, ENTITY_CHASE_SPEED * (1 - e.react / 1.0)); // it spots you, rears up for a beat, THEN bolts
+      speed = Math.max(speed, ENTITY_CHASE_SPEED * ((state.flags.hunts || 0) <= 2 ? 0.86 : 1) * (1 - e.react / 1.0)); // it spots you, rears up for a beat, THEN bolts
       if (!e.running) {
         e.running = true;
         e.react = 1.0;
@@ -7680,6 +7976,16 @@ function updateEntity(dt) {
   entityGroup.scale.set(1, 1, 1);
   entityGroup.visible = true;
   animateEntity(dt, speed, near, inBeam);
+  { // its own sounds: heavy steps by distance walked, and a wet rasp, both placed in the room
+    const mv = Math.hypot(e.x - (e.sx === undefined ? e.x : e.sx), e.z - (e.sz === undefined ? e.z : e.sz));
+    e.sx = e.x; e.sz = e.z;
+    if (!inBeam && mv > 0 && mv < 1.5) {
+      e.stepD = (e.stepD || 0) + mv;
+      if (e.stepD > 0.95) { e.stepD = 0; try { playCreatureStep(e.x, e.z); } catch (x) {} }
+    }
+    e.rasp = (e.rasp || 0) - dt;
+    if (e.rasp <= 0 && nd < 9 && !state.hiding) { e.rasp = 2.6 + Math.random() * 1.6 - near; try { playCreatureBreath(e.x, e.z, near); } catch (x) {} }
+  }
 
   if (state.hiding) {
     // it stands outside the locker and sniffs: hold your breath and it eventually gives up; gasp and it opens the door
@@ -8451,9 +8757,10 @@ function enterHide(h) {
   state.flashlightOn = false;
   yawObject.position.set(h.lx, yawObject.position.y, h.ly);
   yawObject.rotation.y = h.yaw;
+  stepZ = 0.75; // you step in from behind and settle
   moveVX = moveVZ = 0;
   hideEl.style.display = "block";
-  playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200 });
+  playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200, noLayers: true });
   const e = state.entity; if (e) { e.noticed = 0; e.search = 0; }
 }
 function exitHide(silent) {
@@ -8462,8 +8769,9 @@ function exitHide(silent) {
   state.hiding = null;
   hideEl.style.display = "none";
   yawObject.position.set(hd.fx, yawObject.position.y, hd.fz);
+  stepZ = -0.55; // and out into the room
   if (hd.light) state.flashlightOn = true;
-  if (!silent) playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200 });
+  if (!silent) playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200, noLayers: true });
 }
 
 // ---- throwing a can: it clangs where it lands and whatever hunts you goes to look instead ----
@@ -8478,6 +8786,32 @@ function playClang() {
     g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.24 / (1 + k * 1.6), at + 0.004); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.28);
     o.connect(g); g.connect(audioCtx.destination); o.start(at); o.stop(at + 0.3);
   });
+}
+// a tin can on a hard floor: a bright tink, a hollow ring, and metal that keeps ringing
+function playCanHit(x, z, k) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, out = spatialNode(x, z, 0.6 + 2.2 * k);
+  const n = audioCtx.createBufferSource(), hp = audioCtx.createBiquadFilter(), ng = audioCtx.createGain();
+  n.buffer = noiseBuf; n.loop = true; hp.type = "highpass"; hp.frequency.value = 2400;
+  ng.gain.setValueAtTime(0.5, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.03);
+  n.connect(hp).connect(ng).connect(out); n.start(t); n.stop(t + 0.05);
+  const f1 = 780 + Math.random() * 260;
+  [[f1, 0.3, 0.16], [f1 * 2.76, 0.16, 0.08], [f1 * 5.4, 0.07, 0.04]].forEach(([f, peak, dur]) => { // the hollow body rings at inharmonic pitches
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "triangle"; o.frequency.setValueAtTime(f * 1.04, t); o.frequency.exponentialRampToValueAtTime(f, t + dur);
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(peak, t + 0.002); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g).connect(out); o.start(t); o.stop(t + dur + 0.02);
+  });
+}
+// ...then it rattles and rolls to a stop
+function playCanRoll(x, z) {
+  if (!audioReady()) return;
+  [[0.1, 0.5], [0.23, 0.38], [0.4, 0.26], [0.63, 0.16], [0.95, 0.09]].forEach(([off, k]) => setTimeout(() => playCanHit(x, z, k), off * 1000));
+  const t = audioCtx.currentTime, out = spatialNode(x, z, 1.4);
+  const n = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
+  n.buffer = noiseBuf; n.loop = true; bp.type = "bandpass"; bp.frequency.setValueAtTime(700, t + 0.1); bp.frequency.linearRampToValueAtTime(320, t + 1.2); bp.Q.value = 1.2;
+  g.gain.setValueAtTime(0.0001, t + 0.1); g.gain.linearRampToValueAtTime(0.1, t + 0.3); g.gain.linearRampToValueAtTime(0.0001, t + 1.3);
+  n.connect(bp).connect(g).connect(out); n.start(t + 0.1); n.stop(t + 1.35);
 }
 function throwCan() {
   if (!(state.cans > 0) || state.hiding || state.reach) return;
@@ -8500,9 +8834,18 @@ function updateThrown(dt) {
     if (!canStand(m.position.x, nz)) t.vz *= -0.3; else m.position.z = nz;
     m.position.y += t.vy * dt; m.rotation.x += dt * 14; m.rotation.z += dt * 9;
     if (m.position.y <= 0.05) {
-      m.position.y = 0.05; t.landed = true; t.age = 0; m.rotation.set(0, 0, Math.PI / 2);
-      playClang();
-      state.distract = { x: m.position.x, z: m.position.z, t: 8 };
+      m.position.y = 0.05; t.hits = (t.hits || 0) + 1;
+      const sp = Math.abs(t.vy);
+      if (t.hits === 1) state.distract = { x: m.position.x, z: m.position.z, t: 8 };
+      if (sp > 2.4 && t.hits < 3) { // it bounces
+        t.vy = sp * 0.36; t.vx *= 0.55; t.vz *= 0.55;
+        playCanHit(m.position.x, m.position.z, Math.min(1, sp / 9));
+      } else {
+        t.landed = true; t.age = 0; m.rotation.set(0, 0, Math.PI / 2);
+        playCanHit(m.position.x, m.position.z, 0.35);
+        playCanRoll(m.position.x, m.position.z);
+        state.distract = { x: m.position.x, z: m.position.z, t: 8 };
+      }
     }
   }
 }
@@ -8517,6 +8860,11 @@ function updateHiding(dt) {
   else hd.breath = Math.min(1, hd.breath + dt * 0.3);
   if (hd.breath <= 0.02 && !hd.locked) { hd.locked = true; joltCamera(0.6); playVoice("gasp", 0.9, 1); loudT = Math.max(loudT, 0.6); } // forced to gasp
   if (hd.locked && hd.breath > 0.4) hd.locked = false;
+  hd.sndT = (hd.sndT === undefined ? 1.2 : hd.sndT) - dt;
+  if (hd.sndT <= 0 && !hd.held) { // your own slow breathing, quickening as you recover from holding it
+    hd.sndT = 2.7 - (1 - hd.breath) * 1.5;
+    try { playHideBreath(1 - hd.breath); } catch (e) {}
+  }
 }
 
 function addActivities() {
@@ -8753,11 +9101,28 @@ function killNearestTube(x, z) {
   best.base = 0; best.light.intensity = 0; if (best.mat) best.mat.emissiveIntensity = 0;
   playShatter();
 }
+// the lobby lights gutter and die once you are well down the hall: the way back is dark from here on
+function killLobbyLights() {
+  const lobby = fluoLights.filter((l) => l.position.z >= 10);
+  [0.25, 1, 0.1, 1, 0.4, 0].forEach((v, i) => setTimeout(() => lobby.forEach((l) => { l.userData.base = (l.userData.orig || (l.userData.orig = l.userData.base || 20)) * v; }), i * 140));
+  setTimeout(() => { state.flags.lobbyDead = true; if (fluoTubeMat) fluoTubeMat.color.set(0x1c1d1c); try { playShatter(); } catch (e) {} }, 6 * 140);
+  dir.quiet = Math.max(dir.quiet, 12);
+}
+// a quiet false alarm: heavy steps close in from somewhere out of sight, then stop. Nothing comes.
+function playFakeout() {
+  if (!audioReady()) return;
+  const p = yawObject.position, px = p.x, pz = p.z, a = Math.random() * Math.PI * 2;
+  for (let i = 0; i < 5; i++) setTimeout(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureStep(px + Math.cos(a) * (9 - i * 1.1), pz + Math.sin(a) * (9 - i * 1.1)); } catch (e) {} }, i * 700);
+  setTimeout(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureBreath(px + Math.cos(a) * 4.2, pz + Math.sin(a) * 4.2, 0.2); } catch (e) {} }, 3700);
+}
 const EVENT_SCARES = [
-  { id: "doorSlam", test: (p) => afterProp("lamp", 9) && state.doorsOpen.apt2 && inApt2(p.x, p.z), run: () => { state.doorsOpen.apt2 = false; playBang(); markScare(); } },
+  { id: "doorSlam", test: (p) => afterProp("lamp", 9) && state.doorsOpen.apt2 && inApt2(p.x, p.z), run: () => { state.doorsOpen.apt2 = false; doorFastUntil.apt2 = performance.now() + 1500; playBang(); markScare(); } },
   { id: "tv", test: (p) => afterProp("chair", 8) && p.x > 13 && p.x < 16 && p.z < 4.4, run: runTV },
   { id: "run", test: (p) => levelOf(p.x) === 0 && Math.hypot(p.x - 9.0, p.z - 5.6) < 1.2, run: () => { for (let i = 0; i < 12; i++) setTimeout(() => playFootstep(false), i * 150); setTimeout(() => playKnock(), 1900); } },
   { id: "phone", test: (p) => levelOf(p.x) === 1 && Math.hypot(p.x - 32, p.z - 5.5) < 1.2, run: () => playPhoneRing(4) },
+  // hallway: a door you never opened is standing open behind you; later, the lobby lights die as you walk away from them
+  { id: "openDoor", test: (p) => state.flags.beenApt2 && levelOf(p.x) === 0 && p.z > 5 && p.z < 9 && p.x > 6 && p.x < 20 && !state.doorsOpen.room5 && Math.hypot(17.5 - p.x, 9.5 - p.z) > 5.5 && (-Math.sin(yawObject.rotation.y) * (17.5 - p.x) - Math.cos(yawObject.rotation.y) * (9.5 - p.z)) < 0, run: () => { state.doorsOpen.room5 = true; } },
+  { id: "lobbyDies", test: (p) => levelOf(p.x) === 0 && p.x > 14 && p.z > 5 && p.z < 9.5 && !!state.inventory.flashlight && state.batteryLevel > 15 && !state.hiding && !state.flags.lobbyDead, run: killLobbyLights },
   { id: "tube", test: (p) => levelOf(p.x) === 1 && Math.hypot(p.x - 37.5, p.z - 5.5) < 1.0, run: () => killNearestTube(38.8, 5.5) },
 ];
 function afterProp(id, s) { return state.flags.props && state.flags.props[id] && performance.now() - (propFired[id] || 0) > s * 1000; }
@@ -8775,6 +9140,7 @@ function updateEvents(dt) {
   if (!state.flags.props) state.flags.props = {};
   if (sinceScare() < 10) return; // never stack scares: let the quiet breathe first
   const p = yawObject.position;
+  if (inApt2(p.x, p.z)) state.flags.beenApt2 = true;
   for (const ev of EVENT_SCARES) {
     if (state.flags.props[ev.id] || !ev.test(p)) continue;
     state.flags.props[ev.id] = true; propFired[ev.id] = performance.now();
@@ -9042,6 +9408,8 @@ function gameLoop() {
   doorShake = Math.max(0, doorShake - dt);
   if (doorShake > 0) camera.rotation.z += Math.sin(performance.now() / 18) * 0.012 * (doorShake / 0.4);
   updateJolt(dt);
+  updateFlashSway(dt);
+  updateCaughtAnim(dt);
   updateReach(dt);
   updateProps(dt);
   updateEvents(dt);
