@@ -69,6 +69,82 @@ const MOON_RANGE = 42; // how far you can see out on the lit street
   DOORS.push(Object.assign({ id: "room5", x: 17.5, y: 9.5, label: "Open Door", locked: false, plate: "5", baseColor: "#4c4a42", creak: 0.9, creakTone: 3200, creakStart: 0.04 }, room));
 })();
 
+// A single optional cache uses the existing unlocked side room; no progression item moves.
+const OPTIONAL_SUPPLIES = { id: "room5_supplies", x: 18.0, z: 11.8, seconds: 3.2, noiseRange: 10 };
+HOTSPOTS.push({ id: OPTIONAL_SUPPLIES.id, x: OPTIONAL_SUPPLIES.x, y: OPTIONAL_SUPPLIES.z, label: "Search supply case", loot: [], optionalSupply: true });
+let optionalSupplyArt = null, optionalSupplyVisual = null;
+function insideOptionalSupplyRoom(x, z) {
+  return x > 16 && x < 19 && z >= 10 && z < 13;
+}
+function addOptionalSupplyCache() {
+  optionalSupplyVisual = null;
+  if (levelOf(yawObject.position.x) !== 0) return;
+  if (!optionalSupplyArt) {
+    const label = (empty) => {
+      const cv = document.createElement("canvas"); cv.width = 512; cv.height = 256;
+      const ctx = cv.getContext("2d"); ctx.fillStyle = "#c4b894"; ctx.fillRect(0, 0, 512, 256);
+      ctx.strokeStyle = "#4d4030"; ctx.lineWidth = 10; ctx.strokeRect(10, 10, 492, 236);
+      ctx.fillStyle = "#29251d"; ctx.textAlign = "center";
+      ctx.font = 'bold 44px "Courier New", monospace'; ctx.fillText(empty ? "SUPPLIES TAKEN" : "SPARE SUPPLIES", 256, 67);
+      ctx.font = 'bold 34px "Courier New", monospace'; ctx.fillText(empty ? "EMPTY" : "BATTERY + 2 CANS", 256, 132);
+      ctx.font = '26px "Courier New", monospace'; ctx.fillText("OPTIONAL - NOISY LATCH", 256, 195);
+      const texture = new THREE.CanvasTexture(cv);
+      return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.95 });
+    };
+    optionalSupplyArt = {
+      box: new THREE.BoxGeometry(1, 1, 1), plane: new THREE.PlaneGeometry(1, 1), tin: new THREE.CylinderGeometry(1, 1, 1, 10),
+      metal: new THREE.MeshStandardMaterial({ color: 0x5d655c, roughness: 0.85, metalness: 0.25 }),
+      dark: new THREE.MeshStandardMaterial({ color: 0x232622, roughness: 0.95 }),
+      silver: new THREE.MeshStandardMaterial({ color: 0x93958a, roughness: 0.55, metalness: 0.6 }),
+      red: new THREE.MeshStandardMaterial({ color: 0x68382b, roughness: 0.9 }), full: label(false), empty: label(true),
+    };
+  }
+  const a = optionalSupplyArt, group = new THREE.Group(), cabinet = new THREE.Group();
+  cabinet.position.set(18.82, 0.95, 11.8); cabinet.rotation.y = -Math.PI / 2; group.add(cabinet);
+  const box = (w, h, d, x, y, z, material, parent = cabinet) => {
+    const mesh = new THREE.Mesh(a.box, material); mesh.scale.set(w, h, d); mesh.position.set(x, y, z); parent.add(mesh); return mesh;
+  };
+  box(0.76, 0.44, 0.035, 0, 0, -0.12, a.dark);
+  [-1, 1].forEach(side => box(0.035, 0.44, 0.28, side * 0.38, 0, 0, a.metal));
+  [-1, 1].forEach(side => box(0.76, 0.035, 0.28, 0, side * 0.22, 0, a.metal));
+  const lid = new THREE.Group(); lid.position.set(0, 0.22, 0.15); cabinet.add(lid);
+  box(0.76, 0.44, 0.025, 0, -0.22, 0, a.metal, lid);
+  box(0.06, 0.12, 0.035, 0, -0.4, 0.035, a.silver, lid);
+  const searched = !!(state.flags.looted || {})[OPTIONAL_SUPPLIES.id];
+  const face = new THREE.Mesh(a.plane, searched ? a.empty : a.full); face.scale.set(0.64, 0.32, 1); face.position.set(0, -0.19, 0.015); lid.add(face);
+  const contents = new THREE.Group(); cabinet.add(contents); contents.visible = !searched;
+  box(0.09, 0.19, 0.08, -0.22, -0.1, 0, a.dark, contents);
+  box(0.07, 0.07, 0.085, -0.22, -0.03, 0, a.red, contents);
+  for (const x of [0.02, 0.22]) {
+    const tin = new THREE.Mesh(a.tin, a.silver); tin.scale.set(0.065, 0.16, 0.065); tin.position.set(x, -0.12, 0); contents.add(tin);
+  }
+  const sign = new THREE.Mesh(a.plane, searched ? a.empty : a.full); sign.scale.set(0.95, 0.475, 1); sign.position.set(18.48, 1.6, 8.985); sign.rotation.y = Math.PI; group.add(sign);
+  group.traverse(o => { o.userData.optionalSupply = true; });
+  worldGroup.add(group); lootMeshes[OPTIONAL_SUPPLIES.id] = contents;
+  optionalSupplyVisual = { group, lid, contents };
+  lid.rotation.x = searched ? -1.15 : 0;
+}
+function updateOptionalSupplies(dt) {
+  if (state.phase !== "explore" || state.transition || state.activeNpc || state.flags.tut === "open") return;
+  const p = yawObject.position;
+  if (levelOf(p.x) !== 0) return;
+  const searched = !!(state.flags.looted || {})[OPTIONAL_SUPPLIES.id];
+  const search = state.search && state.search.h.optionalSupply ? state.search : null;
+  if (optionalSupplyVisual) {
+    const angle = searched ? -1.15 : search ? -Math.min(1, search.t / 0.6) * 0.9 : 0;
+    optionalSupplyVisual.lid.rotation.x += (angle - optionalSupplyVisual.lid.rotation.x) * Math.min(1, dt * 10);
+  }
+  const risk = state.flags.supplyRisk || (state.flags.supplyRisk = { cooldown: 0 });
+  risk.cooldown = Math.max(0, risk.cooldown - dt);
+  if (searched || state.search || state.hiding || risk.cooldown > 0 || state.flags.powerOn) return;
+  const e = state.entity, distance = Math.hypot(e.x - p.x, e.z - p.z);
+  if (e.mode !== "active" || e.level !== 0 || Math.hypot(p.x - 17.5, p.z - 9.5) > 3.2 || distance > 8) return;
+  // Reinforce a real nearby threat at its actual location. Never spawn or relocate an enemy for supplies.
+  playCreatureStep(e.x, e.z); playCreatureBreath(e.x, e.z, Math.max(0, 1 - distance / 8));
+  if (state.settings.showPrompts && !hintBusy()) showMessage("Heavy footsteps nearby. The supply latch looks noisy.");
+  risk.cooldown = 7;
+}
+
 const ELEVATOR = FIXTURES.find((f) => f.id === "elevator");
 const FACADE_H = 9; // the street-facing walls are three storeys tall
 
@@ -97,7 +173,7 @@ const BATTERY_LIFE_SECONDS = 140;
 const BATTERY_DRAIN_RATE = 100 / BATTERY_LIFE_SECONDS;
 
 function hasFlashlightOn() {
-  return !!(state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
+  return !!(!state.search && state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
 }
 
 // With the breaker on, the ground floor (lobby, hall, apartments, stairwell, staff room) is lit by ceiling fluorescents.
@@ -717,6 +793,7 @@ function playKnock() {
 }
 
 function toggleFlashlight() {
+  if (state.search) return;
   if (state.flags.hints && state.flags.hints.f) hideHint();
   if (!state.inventory.flashlight) {
     return;
@@ -790,6 +867,8 @@ function showScreen(id) {
 // ---- title screen -----------------------------------------------------------
 
 function resetRun() {
+  cancelFurnitureSearch();
+  state.searchLoot = null;
   if (caughtAnim) { camera.rotation.x = 0; camera.rotation.z = 0; }
   caughtAnim = null; stepZ = 0;
   state.transition = null;
@@ -1456,6 +1535,7 @@ const AXE_WIND = { p: [0.3, 0.12, -0.32], r: [0.2, 1.1, 2.3] };
 const AXE_HIT = { p: [-0.05, -0.34, -0.7], r: [1.0, 1.35, -0.55] };
 const SWING_TIME = { wind: 0.22, hit: 0.14, back: 0.3 };
 function swingAxe() {
+  if (state.search) return;
   if (state.phase !== "explore" || state.activeNpc || state.transition || state.flags.tut === "open") return;
   if (state.held !== "axe" || !state.inventory.axe || state.swing) return;
   state.swing = { t: 0, hit: false };
@@ -1523,7 +1603,7 @@ function swingImpact() {
 var heldLift = 0; // in a locker the held item rises into the gap you can see through
 function updateHeldFlashlight(dt) {
   heldLift += ((state.hiding ? 1 : 0) - heldLift) * Math.min(1, dt * 8);
-  if (state.reach) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
+  if (state.reach || state.search) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
   heldAxe.visible = state.held === "axe" && !!state.inventory.axe;
   if (heldAxe.visible) {
     if (state.swing) updateSwing(dt);
@@ -2629,6 +2709,7 @@ function buildWorld() {
   addActivities();
   addScareProps();
   addTV();
+  addOptionalSupplyCache();
   worldGroup.traverse((o) => { if (o.isPointLight) o.intensity *= 1.1; }); // environment 10% brighter
   NPCS.forEach((npc) => addMarkerSprite(npc.x, npc.y, npc.color, 0.9));
   ITEMS.filter((it) => !state.inventory[it.id] && !it.hidden).forEach((it) => {
@@ -3047,12 +3128,6 @@ function toggleDoor(h) {
   doorAnims = doorAnims.filter((d) => d.pv !== pv);
   doorAnims.push({ pv, from: pv.rotation.y, to: f[h.id] ? DOOR_OPEN : 0, t: 0, id: h.id });
   playDrawerSound(true);
-  if (!state.flags.looted) state.flags.looted = {};
-  if (f[h.id] && !state.flags.looted[h.id]) {
-    state.flags.looted[h.id] = true;
-    if (lootMeshes[h.id]) { const lm = lootMeshes[h.id]; setTimeout(() => { lm.visible = false; }, 900); }
-    lootList(h).forEach((lid, n) => setTimeout(() => collectItem(lid), 900 + n * 1100));
-  }
 }
 function updateDoorAnims(dt) {
   for (let i = doorAnims.length - 1; i >= 0; i--) {
@@ -3186,6 +3261,7 @@ function startOpenAnim(h) {
 function updateOpenAnims(dt) {
   for (let i = openAnims.length - 1; i >= 0; i--) {
     const a = openAnims[i];
+    if (a.search && ["paused", "settings", "inventory", "reading"].includes(state.phase)) continue;
     a.t += dt;
     const k = a.t < 0.4 ? a.t / 0.4 : a.t < 2.4 ? 1 : Math.max(0, 1 - (a.t - 2.4) / 0.4);
     const e = k * k * (3 - 2 * k);
@@ -3201,7 +3277,8 @@ function updateOpenAnims(dt) {
         a.pillow.m.position.set(a.pillow.bx, a.pillow.by, a.pillow.bz);
         a.pillow.m.rotation.x = 0;
       }
-      worldGroup.remove(a.G);
+      if (a.search) removeFurnitureSearchAnimation(a);
+      else worldGroup.remove(a.G);
       openAnims.splice(i, 1);
     }
   }
@@ -6467,6 +6544,7 @@ let bounceTick = 0, bounceDist = 8;
 
 // change batteries: the quick key (R) or Use in the inventory
 function useBatteries() {
+  if (state.search) return false;
   if (state.batteries <= 0 || state.batteryLevel >= 100) return false;
   state.batteries -= 1;
   state.batteryLevel = 100;
@@ -6527,6 +6605,7 @@ function nearestInteractable() {
   const py = yawObject.position.z; // grid "y" is world Z
   let closest = null;
   let closestDist = INTERACT_DIST;
+  let searchedTarget = null, searchedDist = 1.4;
 
   // Shutting a door matters (it's how you get away), so looking straight at an open door beats clutter beside it.
   {
@@ -6604,15 +6683,25 @@ function nearestInteractable() {
     }
   });
   HOTSPOTS.forEach((h) => {
+    if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
       let label = h.label;
-      if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "" : "Take Key") : "Search Drawer";
+      if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "Searched: reception drawers" : "Take Key") : "Search Drawer (noisy; hands busy)";
       if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Power On";
       if (h.id === "boards") label = ""; // no prompt: you have to try things
-      if (h.loot && (state.flags.looted || {})[h.id]) label = ""; // already searched
-      if (h.loot && isDoorSpot(spotOf(h))) label = (state.flags.doorsOpenA || {})[h.id] ? "Close" : h.label;
+      if (h.loot) {
+        const searched = !!(state.flags.looted || {})[h.id];
+        const cupboard = isDoorSpot(spotOf(h));
+        label = searched ? (cupboard ? ((state.flags.doorsOpenA || {})[h.id] ? "Close (searched)" : h.label + " (searched)") : "Searched: " + h.label.replace(/^(Search|Check|Open)\s+/i, "")) : h.label + " (noisy; hands busy)";
+        if (h.optionalSupply) label = searched ? "Searched: supply case (empty)" : "Search supplies: battery + 2 cans (3.2s; noisy; hands busy)";
+      }
+      // A completed search is a status marker; actionable doors/lockers still take priority.
+      if (label.startsWith("Searched:")) {
+        if (d < searchedDist) { searchedDist = d; searchedTarget = { type: "hotspot", id: h.id, label, searched: true }; }
+        return;
+      }
       if (h.lever !== undefined) label = (state.flags.leverSeq || []).includes(h.lever) ? "" : (state.flags.leverFit || []).includes(h.lever) ? h.label : (spareHandles() > 0 ? "Fit Handle" : "Bare Lever");
       if (h.hide) label = "Hide";
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
@@ -6625,7 +6714,8 @@ function nearestInteractable() {
       doorTarget = { type: "hotspot", id: h.id, label };
     }
   });
-  return doorTarget;
+  if (doorTarget && searchedTarget) doorTarget.searchedNearby = searchedTarget.label;
+  return doorTarget || searchedTarget;
 }
 
 // Walking on stairs: the camera follows the steps; reaching the far end fades out and moves you to the next level.
@@ -6668,6 +6758,7 @@ function startTransition(to) {
 }
 
 function travel(to) {
+  cancelFurnitureSearch();
   playClick();
   yawObject.position.x = to.x;
   yawObject.position.z = to.y;
@@ -6747,6 +6838,11 @@ function updateInteractPrompt() {
     prompt.classList.add("hidden");
     return;
   }
+  if (state.search) {
+    prompt.textContent = "Searching " + Math.min(99, Math.floor(state.search.t / (state.search.duration || FURNITURE_SEARCH_SECONDS) * 100)) + "% — hands busy. Move or " + kn("interact") + " to cancel";
+    prompt.classList.remove("hidden");
+    return;
+  }
   const target = nearestInteractable();
   if (state.held === "axe" && state.inventory.axe && !state.flags.axeSwung && state.phase === "explore" && (!target || !target.label)) {
     prompt.textContent = "[Click] Swing Axe";
@@ -6762,11 +6858,123 @@ function updateInteractPrompt() {
     return;
   }
   if (hintBusy()) { prompt.classList.add("hidden"); return; } // one message at a time: a hint or "No power" replaces the prompt
-  prompt.textContent = "Press " + kn("interact") + " to " + target.label.toLowerCase();
+  prompt.textContent = (target.searchedNearby ? target.searchedNearby + " · " : "") + (target.searched ? target.label : "Press " + kn("interact") + " to " + target.label.toLowerCase());
   prompt.classList.remove("hidden");
 }
 
+// Furniture searches use game time, so pausing or reading cannot finish a search or deliver old-run loot.
+const FURNITURE_SEARCH_SECONDS = 1.8;
+const FURNITURE_SEARCH_NOISE_RANGE = 6;
+function removeFurnitureSearchAnimation(a) {
+  worldGroup.remove(a.G);
+  // Search overlays own these temporary resources; cabinet doors and pillows stay in the world.
+  const disposed = new Set();
+  a.G.traverse(o => {
+    const resources = [o.geometry, ...(Array.isArray(o.material) ? o.material : [o.material])];
+    for (const r of resources) if (r && !disposed.has(r)) { disposed.add(r); r.dispose(); }
+    if (o.isLight) o.dispose();
+  });
+}
+function cancelFurnitureSearch() {
+  const s = state.search;
+  if (!s) return;
+  state.search = null;
+  for (let i = openAnims.length - 1; i >= 0; i--) {
+    const a = openAnims[i];
+    if (a.search !== s) continue;
+    if (a.pillow) {
+      const p = a.pillow;
+      p.m.position.set(p.bx, p.by, p.bz);
+      p.m.rotation.x = 0;
+    }
+    removeFurnitureSearchAnimation(a);
+    openAnims.splice(i, 1);
+  }
+}
+function startFurnitureSearch(h) {
+  if (state.phase !== "explore" || state.search || state.searchLoot || state.reach || state.swing || state.transition || state.hiding || state.activeNpc) return;
+  if ((state.flags.looted || {})[h.id]) return;
+  const p = yawObject.position;
+  if (Math.hypot(p.x - h.x, p.z - h.y) >= 1.4) return;
+  if (h.optionalSupply && (!insideOptionalSupplyRoom(p.x, p.z) || !hasLineOfSight(p.x, p.z, h.x, h.y))) return;
+  const s = state.search = { h, t: 0, x: p.x, z: p.z, level: levelOf(p.x), rustled: false, duration: h.optionalSupply ? OPTIONAL_SUPPLIES.seconds : FURNITURE_SEARCH_SECONDS, noiseRange: h.optionalSupply ? OPTIONAL_SUPPLIES.noiseRange : FURNITURE_SEARCH_NOISE_RANGE };
+  emitHunterNoise(h.x, h.y, s.noiseRange, "search");
+  if (isDoorSpot(spotOf(h))) {
+    if (!(state.flags.doorsOpenA || {})[h.id]) toggleDoor(h);
+    else playDrawerSound(true);
+  } else {
+    const count = openAnims.length;
+    if (!startOpenAnim(h)) playDrawerSound(!!h.optionalSupply);
+    for (let i = count; i < openAnims.length; i++) {
+      openAnims[i].search = s;
+      openAnims[i].takeAt = s.duration;
+    }
+  }
+}
+function updateFurnitureSearch(dt) {
+  if (["paused", "settings", "inventory", "reading"].includes(state.phase)) return;
+  if (state.phase !== "explore" || state.transition || state.hiding || state.activeNpc) {
+    cancelFurnitureSearch();
+    if (state.phase !== "explore") state.searchLoot = null;
+    return;
+  }
+  // Deliver multiple finds in order, waiting for each paper to close before the next.
+  const q = state.searchLoot;
+  if (q) {
+    q.t -= dt;
+    if (q.t <= 0) {
+      const id = q.ids.shift(); q.t = 1.1;
+      if (!q.ids.length) state.searchLoot = null;
+      collectItem(id);
+    }
+    return;
+  }
+  const s = state.search;
+  if (!s) return;
+  const p = yawObject.position;
+  const moving = ["w", "a", "s", "d", "arrowup", "arrowdown"].some(k => keys.has(k)) || Math.hypot(padMoveX, padMoveY) > 0.1;
+  if (moving || levelOf(p.x) !== s.level || Math.hypot(p.x - s.x, p.z - s.z) > 0.15 || Math.hypot(p.x - s.h.x, p.z - s.h.y) >= 1.4) {
+    cancelFurnitureSearch();
+    return;
+  }
+  s.t += dt;
+  if (!s.rustled && s.t >= s.duration / 2) {
+    s.rustled = true;
+    emitHunterNoise(s.h.x, s.h.y, s.noiseRange, "search");
+    playDrawerSound(!!s.h.optionalSupply);
+  }
+  if (s.t < s.duration) return;
+  s.completed = true;
+  state.search = null;
+  if (s.h.id === "drawers") {
+    const n = state.flags.drawers || 0;
+    if (n < 3) {
+      state.flags.drawers = n + 1;
+      playClick();
+      addLog(["Rubber bands. A dead pager.", "Old menus and receipts.", "A brass key on a tag: STAFF."][n]);
+      buildWorld();
+    }
+    return;
+  }
+  state.flags.looted = state.flags.looted || {};
+  state.flags.looted[s.h.id] = true;
+  if (lootMeshes[s.h.id]) lootMeshes[s.h.id].visible = false;
+  if (s.h.optionalSupply) {
+    state.batteries = (state.batteries || 0) + 1;
+    state.cans = (state.cans || 0) + 2;
+    showPickup("1 spare battery + 2 empty cans");
+    buildWorld();
+    return;
+  }
+  const ids = lootList(s.h);
+  if (ids.length) {
+    if (ids.length > 1) state.searchLoot = { ids: ids.slice(1), t: 1.1 };
+    collectItem(ids[0]);
+  }
+}
+
 function handleInteract(pre) {
+  if (state.search) { cancelFurnitureSearch(); return; }
   if (state.activeNpc || state.flags.tut === "open" || (state.reach && !pre)) return;
   if (state.hiding) { exitHide(false); return; }
   const target = pre || nearestInteractable();
@@ -6852,10 +7060,7 @@ function handleInteract(pre) {
           buildWorld();
         }
       } else {
-        state.flags.drawers = n + 1;
-        playClick();
-        addLog(["Rubber bands. A dead pager.", "Old menus and receipts.", "A brass key on a tag: STAFF."][n]);
-        buildWorld();
+        startFurnitureSearch(h);
       }
     } else if (h.id === "guestLog") {
       openPaper(GUEST_PAPER);
@@ -6889,19 +7094,10 @@ function handleInteract(pre) {
     } else if (h.paper) {
       openPaper(h.paper);
     } else if (h.loot && isDoorSpot(spotOf(h))) {
-      toggleDoor(h);
+      if ((state.flags.looted || {})[h.id]) toggleDoor(h);
+      else startFurnitureSearch(h);
     } else if (h.loot) {
-      if (!state.flags.looted) state.flags.looted = {};
-      if (state.flags.looted[h.id]) return;
-      state.flags.looted[h.id] = true;
-      playClick();
-      const lids = lootList(h);
-      if (lootMeshes[h.id]) { const lm = lootMeshes[h.id]; setTimeout(() => { lm.visible = false; }, 900); }
-      const anim = startOpenAnim(h);
-      lids.forEach((lid, n) => {
-        if (anim) setTimeout(() => collectItem(lid), 900 + n * 1100);
-        else collectItem(lid);
-      });
+      startFurnitureSearch(h);
     } else if (h.go) travel(h.go);
     else {
       playClick();
@@ -6936,6 +7132,7 @@ const HELD_ORDER = ["flashlight", "axe", "hands"];
 const HELD_NAMES = { flashlight: "Flashlight", axe: "Axe", hands: "Empty Hands" };
 
 function equip(id) {
+  if (state.search) return;
   if (!state.inventory[id] || state.held === id) return;
   if (state.held === "flashlight") state.flashlightOn = false;
   state.held = id;
@@ -7365,7 +7562,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     keys.add(key);
   }
-  if (key === "e") handleInteract();
+  if (key === "e" && !e.repeat) handleInteract();
   if (key === "f") toggleFlashlight();
   if (key === "r" && !e.repeat && state.phase === "explore") useBatteries();
   if (key === "g" && !e.repeat && state.phase === "explore") throwCan();
@@ -7959,9 +8156,12 @@ const DEATH_TIPS = [
   "It hears you run. Walking is quieter.",
 ];
 let tipIdx = 0;
-function caughtByEntity(cause) {
+function caughtByEntity(cause, source) {
+  cancelFurnitureSearch();
+  state.searchLoot = null;
   let tip = DEATH_TIPS[tipIdx++ % DEATH_TIPS.length];
   if (cause === "hide") tip = "Hold Shift while it stands outside the locker.";
+  else if (cause === "husk") tip = "When it draws its arms back, use the light or step aside. An axe hit buys time to escape.";
   else if (sprintK > 0.5 || loudT > 0.3) tip = "It heard you. Walking is quieter than running.";
   let te = document.getElementById("caught-tip");
   if (!te) { te = document.createElement("p"); te.id = "caught-tip"; te.style.cssText = "margin:6px 0 18px;opacity:.75;font-size:14px;max-width:340px"; document.getElementById("caught-retry-button").before(te); }
@@ -7978,12 +8178,12 @@ function caughtByEntity(cause) {
   setFear(1);
   entityTension = 0;
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
-  startCaughtAnim(); // it lunges, you go down, then the screen
+  startCaughtAnim(source); // it lunges, you go down, then the screen
 }
 // the catch: you whip round to face it, it lunges, and you collapse; the death screen follows
-function startCaughtAnim() {
-  const e = state.entity;
-  const a = { t: 0, yaw0: yawObject.rotation.y, pit0: camera.rotation.x, y0: camera.position.y, ex: e.x, ez: e.z, has: !!entityGroup.visible, shown: false };
+function startCaughtAnim(source) {
+  const e = source || state.entity;
+  const a = { t: 0, yaw0: yawObject.rotation.y, pit0: camera.rotation.x, y0: camera.position.y, ex: e.x, ez: e.z, has: !!(source ? source.mesh.visible : entityGroup.visible), source: source || null, shown: false };
   caughtAnim = a;
   setTimeout(() => showCaughtOverlay(a), 1800); // in case the loop is not running
 }
@@ -8005,10 +8205,14 @@ function updateCaughtAnim(dt) {
     camera.rotation.x = a.pit0 + (0.3 - a.pit0) * k; // you look up at it
     const l = ease(c(a.t / 0.35)), d0 = Math.hypot(p.x - a.ex, p.z - a.ez) || 1, d = Math.max(0.45, d0 * (1 - l) + 0.45 * l);
     const ux = (a.ex - p.x) / d0, uz = (a.ez - p.z) / d0;
-    entityGroup.position.set(p.x + ux * d, 0, p.z + uz * d); // it closes the last metres in a lunge
-    entityGroup.rotation.y = Math.atan2(-ux, -uz);
-    entityGroup.visible = true;
-    try { animateEntity(dt, 5, 1, false); } catch (e) {}
+    const group = a.source ? a.source.mesh : entityGroup;
+    group.position.set(p.x + ux * d, 0, p.z + uz * d); // it closes the last metres in a lunge
+    group.rotation.y = Math.atan2(-ux, -uz);
+    group.visible = true;
+    try {
+      if (a.source) animateCreature(group.userData, a.source.t + a.t, 5, 1, false);
+      else animateEntity(dt, 5, 1, false);
+    } catch (e) {}
   }
   const f = ease(c((a.t - 0.35) / 0.55)); // your legs go
   camera.position.y = a.y0 - 1.0 * f;
@@ -9198,6 +9402,7 @@ function playCanRoll(x, z) {
   n.connect(bp).connect(g).connect(out); n.start(t + 0.1); n.stop(t + 1.35);
 }
 function throwCan() {
+  if (state.search) return;
   if (!(state.cans > 0) || state.hiding || state.reach) return;
   state.cans--;
   const p = yawObject.position, yw = yawObject.rotation.y, pt = camera.rotation.x;
@@ -9272,6 +9477,161 @@ function updateInkDrips(dt) {
   g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.09, t + 0.008); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
   o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + 0.22);
 }
+// One existing tall cellar husk teaches three visible, audible ways to make space.
+const HUSK_COUNTERPLAY = { windup: 1.0, lunge: 0.32, lungeSpeed: 5.2, light: 1.4, axe: 2.4, recovery: 1.1, memory: 3.0 };
+function resetHuskCounterplay(h) {
+  h.counterplay = { phase: "idle", timer: 0, cooldown: 1.2, goal: null, memory: 0, attack: null, beamHeld: false, sawPlayer: false, heardNoise: null, heardCan: null, footstep: 0 };
+  h.pop = true;
+  h.tint = 0x786951; // warm, pale ribs distinguish this one from the dark tall apparitions
+  h.mesh.userData.skin.color.set(h.tint);
+}
+function playHuskCue(h, kind) {
+  if (!audioReady()) return;
+  const p = yawObject.position, distance = Math.hypot(h.x - p.x, h.z - p.z);
+  const volume = Math.max(0, 1 - distance / 12);
+  if (!volume) return;
+  const profile = {
+    windup: [110, 320, 0.75, 0.15], light: [1700, 180, 0.35, 0.12],
+    axe: [180, 38, 0.5, 0.19], listen: [230, 170, 0.22, 0.07], step: [70, 35, 0.12, 0.07],
+  }[kind];
+  if (!profile) return;
+  const [from, to, duration, gain] = profile, t = audioCtx.currentTime;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = kind === "windup" ? "sawtooth" : "triangle";
+  o.frequency.setValueAtTime(from, t); o.frequency.exponentialRampToValueAtTime(to, t + duration);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(gain * volume, t + 0.025);
+  if (kind === "listen") g.gain.setValueAtTime(gain * volume * 0.15, t + 0.08);
+  if (kind === "listen") g.gain.setValueAtTime(gain * volume, t + 0.14);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+  o.connect(g).connect(audioCtx.destination); o.start(t); o.stop(t + duration + 0.02);
+  if (kind === "light" || kind === "axe") {
+    const n = audioCtx.createBufferSource(), filter = audioCtx.createBiquadFilter(), ng = audioCtx.createGain();
+    n.buffer = noiseBuf; n.loop = true;
+    filter.type = kind === "light" ? "highpass" : "lowpass"; filter.frequency.value = kind === "light" ? 3400 : 650;
+    ng.gain.setValueAtTime(gain * volume, t); ng.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    n.connect(filter).connect(ng).connect(audioCtx.destination); n.start(t); n.stop(t + duration + 0.02);
+  }
+}
+function huskCounterplayPhase(h, phase, seconds) {
+  const c = h.counterplay;
+  c.phase = phase; c.timer = seconds || 0;
+  if (phase !== "windup" && phase !== "lunge") c.attack = null;
+  h.path = null; h.repath = 0;
+  if (["windup", "light", "axe", "listen"].includes(phase)) playHuskCue(h, phase);
+}
+function staggerCounterplayHusk(h, dx, dz) {
+  h.mode = "awake"; h.y = 0; h.grace = 0; h.mesh.scale.y = 1;
+  h.frozen = 0; h.stun = HUSK_COUNTERPLAY.axe;
+  huskCounterplayPhase(h, "axe", HUSK_COUNTERPLAY.axe);
+  // Small collision-tested steps keep knockback inside the existing map and furniture.
+  for (let i = 0; i < 8; i++) entityStep(h, dx * 0.08, dz * 0.08);
+}
+function huskCounterplayHears(h, x, z, range) {
+  return levelOf(h.x) === levelOf(x) && Math.hypot(h.x - x, h.z - z) <= range * (hasLineOfSight(h.x, h.z, x, z) ? 1 : 0.6);
+}
+function animateHuskCounterplay(h, moving) {
+  const c = h.counterplay, u = h.mesh.userData, phase = c.phase;
+  animateCreature(u, h.t, moving ? 2.6 : 0, 0.6, phase === "light");
+  u.skin.color.set(phase === "light" ? 0x8badd0 : h.tint);
+  if (phase === "windup") {
+    const k = 1 - c.timer / HUSK_COUNTERPLAY.windup;
+    u.body.position.y = -0.35 * k; u.body.rotation.x = -0.3 * k;
+    u.limbsT.forEach(l => { l.sh.rotation.x = 0.8 + k * 0.7; l.sh.rotation.z = l.side * (0.4 + k * 0.25); l.el.rotation.x = -2.3; });
+  } else if (phase === "lunge") {
+    u.body.rotation.x = 0.65; u.limbsT.forEach(l => { l.sh.rotation.x = -1.6; });
+  } else if (phase === "axe") {
+    u.body.rotation.z = 0.4 * Math.min(1, c.timer / 0.5); u.body.rotation.x = -0.3;
+    if (u.head) u.head.rotation.z = -0.65;
+    u.limbsT.forEach(l => { l.sh.rotation.z = l.side * 0.9; });
+  } else if (phase === "light") {
+    u.limbsT.forEach(l => { l.sh.rotation.x = -0.65; l.sh.rotation.z = l.side * 0.06; l.el.rotation.x = -2.6; }); // folded forearms shield its face
+  } else if (phase === "listen" || phase === "search") {
+    if (u.head) u.head.rotation.y = Math.sin(h.t * 1.8) * 0.8;
+  } else if (phase === "recover") u.body.rotation.x = 0.38 * Math.min(1, c.timer / 0.4);
+  h.mesh.position.set(h.x, 0, h.z);
+}
+function updateCounterplayHusk(h, dt) {
+  const c = h.counterplay, p = yawObject.position;
+  if (state.phase !== "explore" || state.transition || state.activeNpc || state.flags.tut === "open" || state.flags.finale || levelOf(p.x) !== levelOf(h.x)) return;
+  const dx = p.x - h.x, dz = p.z - h.z, d = Math.hypot(dx, dz);
+  const seen = !state.hiding && d < 8 && hasLineOfSight(h.x, h.z, p.x, p.z);
+  const beam = entityInBeam(h);
+  c.cooldown = Math.max(0, c.cooldown - dt);
+  if (beam && c.phase !== "light" && c.phase !== "axe") huskCounterplayPhase(h, "light", HUSK_COUNTERPLAY.light);
+  c.beamHeld = beam;
+  if (c.phase === "light" || c.phase === "axe" || c.phase === "recover") {
+    if (!(beam && c.phase === "light")) c.timer -= dt;
+    h.frozen = c.phase === "light" ? Math.max(0, c.timer) : 0;
+    h.stun = c.phase === "axe" ? Math.max(0, c.timer) : 0;
+    if (c.timer <= 0) { h.frozen = h.stun = 0; c.cooldown = 0.6; huskCounterplayPhase(h, "search"); }
+    animateHuskCounterplay(h, false);
+    return;
+  }
+  if (c.phase === "lunge") {
+    c.timer -= dt;
+    const steps = Math.max(1, Math.ceil(HUSK_COUNTERPLAY.lungeSpeed * dt / 0.08));
+    for (let i = 0; i < steps; i++) {
+      entityStep(h, c.attack.dx * HUSK_COUNTERPLAY.lungeSpeed * dt / steps, c.attack.dz * HUSK_COUNTERPLAY.lungeSpeed * dt / steps);
+      if (!state.hiding && Math.hypot(p.x - h.x, p.z - h.z) < 0.6 && hasLineOfSight(h.x, h.z, p.x, p.z)) {
+        caughtByEntity("husk", h); break;
+      }
+    }
+    if (c.timer <= 0) huskCounterplayPhase(h, "recover", HUSK_COUNTERPLAY.recovery);
+    animateHuskCounterplay(h, true);
+    return;
+  }
+  c.memory = Math.max(0, c.memory - dt);
+  if (seen) {
+    c.goal = { x: p.x, z: p.z }; c.memory = HUSK_COUNTERPLAY.memory;
+    if (c.phase !== "windup") c.phase = "hunt";
+  } else {
+    if (c.sawPlayer || c.phase === "windup") huskCounterplayPhase(h, "search");
+    const noise = state.hunterNoise, can = state.distract;
+    let heard = null;
+    if (noise && noise.t > 0 && c.heardNoise !== noise && huskCounterplayHears(h, noise.x, noise.z, noise.range)) { c.heardNoise = noise; heard = noise; }
+    else if (can && can.t > 6.5 && c.heardCan !== can && huskCounterplayHears(h, can.x, can.z, 14)) { c.heardCan = can; heard = can; }
+    else if (sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && huskCounterplayHears(h, p.x, p.z, 8)) heard = { x: p.x, z: p.z };
+    if (heard) { c.goal = { x: heard.x, z: heard.z }; c.memory = HUSK_COUNTERPLAY.memory; c.phase = "search"; h.path = null; }
+  }
+  if (c.sawPlayer && !seen) playHuskCue(h, "listen");
+  c.sawPlayer = seen;
+  if (!c.memory && c.goal) { c.goal = null; huskCounterplayPhase(h, "listen", 1.8); }
+  if (c.phase === "windup") {
+    c.timer -= dt;
+    if (c.timer <= 0) huskCounterplayPhase(h, "lunge", HUSK_COUNTERPLAY.lunge);
+    animateHuskCounterplay(h, false);
+    return;
+  }
+  if (seen && d < 2.0 && c.cooldown <= 0) {
+    c.attack = { dx: dx / (d || 1), dz: dz / (d || 1) };
+    h.mesh.rotation.y = Math.atan2(dx, dz);
+    huskCounterplayPhase(h, "windup", HUSK_COUNTERPLAY.windup);
+    animateHuskCounterplay(h, false);
+    return;
+  }
+  let moved = false;
+  if (c.goal) {
+    h.repath -= dt;
+    if (h.repath <= 0 || !h.path) { h.path = entityPath(h.x, h.z, c.goal.x, c.goal.z); h.repath = 0.3; }
+    let tx = h.x, tz = h.z;
+    if (h.path && h.path.length > 1) { tx = h.path[1][0] + 0.5; tz = h.path[1][1] + 0.5; }
+    if (Math.hypot(c.goal.x - h.x, c.goal.z - h.z) < 1.2 && hasLineOfSight(h.x, h.z, c.goal.x, c.goal.z)) { tx = c.goal.x; tz = c.goal.z; }
+    const mx = tx - h.x, mz = tz - h.z, md = Math.hypot(mx, mz);
+    if (md > 0.15) {
+      const step = Math.min((seen ? 1.65 : 1.0) * dt, md), ox = h.x, oz = h.z;
+      entityStep(h, mx / md * step, mz / md * step); moved = Math.hypot(h.x - ox, h.z - oz) > 0.001;
+      h.mesh.rotation.y = Math.atan2(mx, mz);
+    } else if (!seen && Math.hypot(c.goal.x - h.x, c.goal.z - h.z) < 0.4) { c.goal = null; c.memory = 0; huskCounterplayPhase(h, "listen", 1.8); }
+  } else if (c.phase === "listen") {
+    c.timer -= dt;
+    if (c.timer <= 0) c.phase = "idle";
+  }
+  c.footstep -= dt;
+  if (moved && c.footstep <= 0) { c.footstep = 0.65; playHuskCue(h, "step"); }
+  animateHuskCounterplay(h, moved);
+  if (seen) { entityTension = Math.max(entityTension, 0.65 * (1 - Math.min(1, d / 8))); }
+}
+
 function ensureHusks() {
   if (husks.length || typeof CELLAR === "undefined") return;
   let ck = 0;
@@ -9282,6 +9642,7 @@ function ensureHusks() {
     const v = h0.kind === "crawl" && ck % 3 === 1 ? INK_VARIANT : h0.kind === "crawl" ? HUSK_VARIANTS[ck % 3 === 2 ? 2 : 1] : h.kind === "crawl" ? INK_VARIANT : HUSK_VARIANTS[[0, 0, 2, 0, 1, 0, 2, 1, 0, 0, 2][i] || 0]; // tall, short, eyes
     const mesh = makeHuskMesh(v);
     const o = { mesh, v, tint: v.tint, spd: v.spd, x: h.c + 0.5, z: h.r + 0.5, kind: h.kind, hp: v.hp, mode: "dormant", frozen: 0, stun: 0, wake: 0, y: h.kind === "hang" ? 1.4 : 0.12, vy: 0, t: Math.random() * 6, trig: i === 0 ? 3.4 : 2.5, path: null, repath: 0, pop: v.form === "eyes" || Math.random() < 0.5, hx: h.c + 0.5, hz: h.r + 0.5 };
+    if (i === 0) resetHuskCounterplay(o);
     mesh.position.set(o.x, o.y, o.z);
     if (h.kind === "crawl") { mesh.scale.y = 0.4; o.puddle = inkPuddle(o.x, o.z, 0.75); scene.add(o.puddle); } // curled up in its puddle
     scene.add(mesh);
@@ -9382,13 +9743,16 @@ function hitHusk() {
       h.stain = st;
       state.flags.huskKills = (state.flags.huskKills || 0) + 1;
     } else {
-      h.stun = 1.0;
-      entityStep(h, (dx / d) * 0.7, (dz / d) * 0.7);
+      if (h.counterplay) staggerCounterplayHusk(h, dx / d, dz / d);
+      else {
+        h.stun = 1.0;
+        entityStep(h, (dx / d) * 0.7, (dz / d) * 0.7);
+      }
     }
   });
   return hit;
 }
-// Down here nothing can hurt you: they pop out, stare, creep closer, and are gone before they arrive.
+// The remaining apparitions pop out, stare, creep closer, and vanish before they arrive.
 function vanishHusk(h, fast) {
   if (h.mode === "fading") return;
   h.fadeRate = fast ? 6 : 0.9;
@@ -9590,6 +9954,7 @@ function resetHusk(h) {
   h.mesh.position.set(h.x, h.y, h.z); h.mesh.scale.set(1, h.kind === "crawl" ? 0.4 : 1, 1); h.mesh.rotation.set(0, 0, 0);
   h.fleeing = false; h.fleeT = 0; h.lit = 0; h.hold = 0; h.haunt = 0; h.hp = h.v ? h.v.hp : 2; h.stun = 0; h.frozen = 0;
   h.pop = h.v.form === "eyes" || Math.random() < 0.5;
+  if (h.counterplay) resetHuskCounterplay(h);
   if (h.puddle) h.puddle.visible = true;
 }
 const phantom = { cd: 14 };
@@ -9643,6 +10008,7 @@ function updateHusks(dt) {
       if (h.wake <= 0) { h.mode = "awake"; m.scale.y = 1; m.position.y = 0; h.y = 0; h.grace = 0.9; }
       return;
     }
+    if (h.counterplay) { updateCounterplayHusk(h, dt); return; }
     // awake
     const los = d < 9 && hasLineOfSight(p.x, p.z, h.x, h.z);
     if (h.fleeing) {
@@ -9770,7 +10136,9 @@ function gameLoop() {
   tryMovePlayer(dt);
   checkJohnRoom();
   updateStory(dt);
+  updateFurnitureSearch(dt);
   updateEntity(dt);
+  updateOptionalSupplies(dt);
   updateHusks(dt);
   updateDirector(dt);
   updateWatchers(dt);
