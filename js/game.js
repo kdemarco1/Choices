@@ -70,7 +70,7 @@ const MOON_RANGE = 42; // how far you can see out on the lit street
 })();
 
 // A single optional cache uses the existing unlocked side room; no progression item moves.
-const OPTIONAL_SUPPLIES = { id: "room5_supplies", x: 18.0, z: 11.8, seconds: 3.2, noiseRange: 10 };
+const OPTIONAL_SUPPLIES = { id: "room5_supplies", x: 18.0, z: 11.8, noiseRange: 10 };
 HOTSPOTS.push({ id: OPTIONAL_SUPPLIES.id, x: OPTIONAL_SUPPLIES.x, y: OPTIONAL_SUPPLIES.z, label: "Search supply case", loot: [], optionalSupply: true });
 let optionalSupplyArt = null, optionalSupplyVisual = null;
 function insideOptionalSupplyRoom(x, z) {
@@ -80,13 +80,15 @@ function addOptionalSupplyCache() {
   optionalSupplyVisual = null;
   if (levelOf(yawObject.position.x) !== 0) return;
   if (!optionalSupplyArt) {
-    const label = (empty) => {
+    const label = (mask) => {
       const cv = document.createElement("canvas"); cv.width = 512; cv.height = 256;
       const ctx = cv.getContext("2d"); ctx.fillStyle = "#c4b894"; ctx.fillRect(0, 0, 512, 256);
       ctx.strokeStyle = "#4d4030"; ctx.lineWidth = 10; ctx.strokeRect(10, 10, 492, 236);
       ctx.fillStyle = "#29251d"; ctx.textAlign = "center";
-      ctx.font = 'bold 44px "Courier New", monospace'; ctx.fillText(empty ? "SUPPLIES TAKEN" : "SPARE SUPPLIES", 256, 67);
-      ctx.font = 'bold 34px "Courier New", monospace'; ctx.fillText(empty ? "EMPTY" : "BATTERY + 2 CANS", 256, 132);
+      ctx.font = 'bold 44px "Courier New", monospace'; ctx.fillText(mask ? "SPARE SUPPLIES" : "SUPPLIES TAKEN", 256, 67);
+      const cans = ((mask & 2) ? 1 : 0) + ((mask & 4) ? 1 : 0);
+      const contents = [(mask & 1) ? "BATTERY" : "", cans ? cans + (cans === 1 ? " CAN" : " CANS") : ""].filter(Boolean).join(" + ") || "EMPTY";
+      ctx.font = 'bold 34px "Courier New", monospace'; ctx.fillText(contents, 256, 132);
       ctx.font = '26px "Courier New", monospace'; ctx.fillText("OPTIONAL - NOISY LATCH", 256, 195);
       const texture = new THREE.CanvasTexture(cv);
       return new THREE.MeshStandardMaterial({ map: texture, roughness: 0.95 });
@@ -96,7 +98,7 @@ function addOptionalSupplyCache() {
       metal: new THREE.MeshStandardMaterial({ color: 0x5d655c, roughness: 0.85, metalness: 0.25 }),
       dark: new THREE.MeshStandardMaterial({ color: 0x232622, roughness: 0.95 }),
       silver: new THREE.MeshStandardMaterial({ color: 0x93958a, roughness: 0.55, metalness: 0.6 }),
-      red: new THREE.MeshStandardMaterial({ color: 0x68382b, roughness: 0.9 }), full: label(false), empty: label(true),
+      red: new THREE.MeshStandardMaterial({ color: 0x68382b, roughness: 0.9 }), labels: {}, makeLabel: label,
     };
   }
   const a = optionalSupplyArt, group = new THREE.Group(), cabinet = new THREE.Group();
@@ -110,33 +112,33 @@ function addOptionalSupplyCache() {
   const lid = new THREE.Group(); lid.position.set(0, 0.22, 0.15); cabinet.add(lid);
   box(0.76, 0.44, 0.025, 0, -0.22, 0, a.metal, lid);
   box(0.06, 0.12, 0.035, 0, -0.4, 0.035, a.silver, lid);
-  const searched = !!(state.flags.looted || {})[OPTIONAL_SUPPLIES.id];
-  const face = new THREE.Mesh(a.plane, searched ? a.empty : a.full); face.scale.set(0.64, 0.32, 1); face.position.set(0, -0.19, 0.015); lid.add(face);
-  const contents = new THREE.Group(); cabinet.add(contents); contents.visible = !searched;
-  box(0.09, 0.19, 0.08, -0.22, -0.1, 0, a.dark, contents);
-  box(0.07, 0.07, 0.085, -0.22, -0.03, 0, a.red, contents);
-  for (const x of [0.02, 0.22]) {
-    const tin = new THREE.Mesh(a.tin, a.silver); tin.scale.set(0.065, 0.16, 0.065); tin.position.set(x, -0.12, 0); contents.add(tin);
+  const mask = optionalSupplyMask(), label = a.labels[mask] || (a.labels[mask] = a.makeLabel(mask));
+  const face = new THREE.Mesh(a.plane, label); face.scale.set(0.64, 0.32, 1); face.position.set(0, -0.19, 0.015); lid.add(face);
+  const contents = new THREE.Group(); cabinet.add(contents);
+  const battery = new THREE.Group(); contents.add(battery); battery.position.set(-0.22, -0.1, 0); battery.visible = !!(mask & 1);
+  box(0.09, 0.19, 0.08, 0, 0, 0, a.dark, battery);
+  box(0.07, 0.07, 0.085, 0, 0.07, 0, a.red, battery);
+  const slots = { battery };
+  for (const [i, x] of [0.02, 0.22].entries()) {
+    const tin = new THREE.Mesh(a.tin, a.silver); tin.scale.set(0.065, 0.16, 0.065); tin.position.set(x, -0.12, 0); contents.add(tin); tin.visible = !!(mask & (2 << i)); slots["can" + i] = tin;
   }
-  const sign = new THREE.Mesh(a.plane, searched ? a.empty : a.full); sign.scale.set(0.95, 0.475, 1); sign.position.set(18.48, 1.6, 8.985); sign.rotation.y = Math.PI; group.add(sign);
+  const sign = new THREE.Mesh(a.plane, label); sign.scale.set(0.95, 0.475, 1); sign.position.set(18.48, 1.6, 8.985); sign.rotation.y = Math.PI; group.add(sign);
   group.traverse(o => { o.userData.optionalSupply = true; });
   worldGroup.add(group); lootMeshes[OPTIONAL_SUPPLIES.id] = contents;
-  optionalSupplyVisual = { group, lid, contents };
-  lid.rotation.x = searched ? -1.15 : 0;
+  optionalSupplyVisual = { group, lid, contents, slots, face, sign };
+  lid.rotation.x = (state.flags.furnitureOpen || {})[OPTIONAL_SUPPLIES.id] ? -2.2 : 0;
 }
 function updateOptionalSupplies(dt) {
   if (state.phase !== "explore" || state.transition || state.activeNpc || state.flags.tut === "open") return;
   const p = yawObject.position;
   if (levelOf(p.x) !== 0) return;
   const searched = !!(state.flags.looted || {})[OPTIONAL_SUPPLIES.id];
-  const search = state.search && state.search.h.optionalSupply ? state.search : null;
   if (optionalSupplyVisual) {
-    const angle = searched ? -1.15 : search ? -Math.min(1, search.t / 0.6) * 0.9 : 0;
-    optionalSupplyVisual.lid.rotation.x += (angle - optionalSupplyVisual.lid.rotation.x) * Math.min(1, dt * 10);
+    optionalSupplyVisual.lid.rotation.x = (state.flags.furnitureOpen || {})[OPTIONAL_SUPPLIES.id] ? -2.2 : 0;
   }
   const risk = state.flags.supplyRisk || (state.flags.supplyRisk = { cooldown: 0 });
   risk.cooldown = Math.max(0, risk.cooldown - dt);
-  if (searched || state.search || state.hiding || risk.cooldown > 0 || state.flags.powerOn) return;
+  if (searched || state.hiding || risk.cooldown > 0 || state.flags.powerOn) return;
   const e = state.entity, distance = Math.hypot(e.x - p.x, e.z - p.z);
   if (e.mode !== "active" || e.level !== 0 || Math.hypot(p.x - 17.5, p.z - 9.5) > 3.2 || distance > 8) return;
   // Reinforce a real nearby threat at its actual location. Never spawn or relocate an enemy for supplies.
@@ -173,7 +175,7 @@ const BATTERY_LIFE_SECONDS = 140;
 const BATTERY_DRAIN_RATE = 100 / BATTERY_LIFE_SECONDS;
 
 function hasFlashlightOn() {
-  return !!(!state.search && state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
+  return !!(state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
 }
 
 // With the breaker on, the ground floor (lobby, hall, apartments, stairwell, staff room) is lit by ceiling fluorescents.
@@ -794,7 +796,6 @@ function playKnock() {
 }
 
 function toggleFlashlight() {
-  if (state.search) return;
   if (state.flags.hints && state.flags.hints.f) hideHint();
   if (!state.inventory.flashlight) {
     return;
@@ -868,8 +869,7 @@ function showScreen(id) {
 // ---- title screen -----------------------------------------------------------
 
 function resetRun() {
-  cancelFurnitureSearch();
-  state.searchLoot = null;
+  clearFurnitureViews();
   if (caughtAnim) { camera.rotation.x = 0; camera.rotation.z = 0; }
   caughtAnim = null; stepZ = 0;
   state.transition = null;
@@ -1536,7 +1536,6 @@ const AXE_WIND = { p: [0.3, 0.12, -0.32], r: [0.2, 1.1, 2.3] };
 const AXE_HIT = { p: [-0.05, -0.34, -0.7], r: [1.0, 1.35, -0.55] };
 const SWING_TIME = { wind: 0.22, hit: 0.14, back: 0.3 };
 function swingAxe() {
-  if (state.search) return;
   if (state.phase !== "explore" || state.activeNpc || state.transition || state.flags.tut === "open") return;
   if (state.held !== "axe" || !state.inventory.axe || state.swing) return;
   state.swing = { t: 0, hit: false };
@@ -1604,7 +1603,7 @@ function swingImpact() {
 var heldLift = 0; // in a locker the held item rises into the gap you can see through
 function updateHeldFlashlight(dt) {
   heldLift += ((state.hiding ? 1 : 0) - heldLift) * Math.min(1, dt * 8);
-  if (state.reach || state.search) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
+  if (state.reach) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
   heldAxe.visible = state.held === "axe" && !!state.inventory.axe;
   if (heldAxe.visible) {
     if (state.swing) updateSwing(dt);
@@ -2505,6 +2504,7 @@ function disposeWorld() {
 }
 
 function buildWorld() {
+  clearFurnitureViews();
   disposeWorld();
   doorPivots = {};
   entityBlock = [];
@@ -2760,6 +2760,7 @@ function buildWorld() {
     else addMarkerSprite(it.x, it.y, it.color, 0.4, it.height);
   });
   addContactShadows();
+  restoreFurnitureContents();
   worldGroup.traverse((o) => {
     if (o.isMesh && !o.userData.noShadow) {
       o.castShadow = true;
@@ -3127,7 +3128,8 @@ function toggleDoor(h) {
   const f = state.flags.doorsOpenA;
   f[h.id] = !f[h.id];
   doorAnims = doorAnims.filter((d) => d.pv !== pv);
-  doorAnims.push({ pv, from: pv.rotation.y, to: f[h.id] ? DOOR_OPEN : 0, t: 0, id: h.id });
+  pv.rotation.y = f[h.id] ? DOOR_OPEN : 0;
+  const light = aptDoors[h.id + "_light"]; if (light) light.intensity = f[h.id] ? light.userData.on : 0;
   playDrawerSound(true);
 }
 function updateDoorAnims(dt) {
@@ -3182,6 +3184,7 @@ function buildContents(ids) {
   const g = new THREE.Group();
   const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.8 });
   ids.forEach((id, i) => {
+    const first = g.children.length;
     const it = ITEMS.find((x) => x.id === id) || {};
     const o = i * 0.14 - (ids.length - 1) * 0.07;
     if (it.note) {
@@ -3204,85 +3207,49 @@ function buildContents(ids) {
         c.position.set(x, 0.05, z);
         g.add(c);
       });
+    } else if (it.name === "Batteries") {
+      const battery = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.12, 10), mat(0x262724)); battery.rotation.z = Math.PI / 2; battery.position.set(o, 0.025, 0); g.add(battery);
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.035, 10), mat(0x9c4030)); cap.rotation.z = Math.PI / 2; cap.position.set(o + 0.043, 0.025, 0); g.add(cap);
     } else {
       const m = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.06), mat(0x8a8068));
       m.position.set(o, 0.02, 0);
       g.add(m);
     }
+    for (let n = first; n < g.children.length; n++) g.children[n].userData.lootId = id;
   });
   return g;
 }
 function startOpenAnim(h) {
-  const parts = h.id.split("_");
-  const apt = APT_DEFS.find((a) => a.id === parts[0]);
-  const sp = apt && APT_SPOTS.find((s) => s.k === parts[1]);
-  if (!sp || !sp.anim) return false;
-  const ids = lootList(h);
-  const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
-  const G = new THREE.Group();
-  let mover = null;
-  let pillow = null;
-  let taken = null; // the things you can see in there: they disappear the moment you pick them up
-  if (sp.anim === "pillow") {
-    pillow = aptPillow[apt.id];
+  if (openAnims.some(a => a.h && a.h.id === h.id)) return true;
+  const so = spotOf(h), sp = so && so.sp, ids = furnitureContents(h).map(it => it.id);
+  const G = new THREE.Group(), mat = c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 });
+  let mover = null, pillow = null, taken = buildContents(ids);
+  if (sp && sp.anim === "pillow") {
+    pillow = aptPillow[so.apt.id];
     if (!pillow) return false;
     G.position.set(pillow.bx, pillow.by - 0.04, pillow.bz);
-    taken = buildContents(ids);
+    pillow.m.position.set(pillow.bx, pillow.by + 0.22, pillow.bz - 0.12); pillow.m.rotation.x = -0.9;
     G.add(taken);
+  } else if (sp) {
+    G.position.set(so.apt.ox + sp.fx, sp.y, sp.fz); G.rotation.y = sp.rot;
+    if (sp.anim === "drawer") {
+      mover = new THREE.Group();
+      const front = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.17, 0.03), mat(0x5a432e)); front.position.z = 0.015;
+      const tray = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.4), mat(0x0c0a08)); tray.position.set(0, -0.01, -0.2);
+      const knob = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.04), mat(0x9a9a86)); knob.position.set(0, 0, 0.045);
+      taken.position.set(0, 0.06, -0.2); mover.add(front, tray, knob, taken); mover.position.z = 0.36; G.add(mover);
+    } else { taken.position.set(0, 0.02, -0.12); G.add(taken); }
   } else {
-    G.position.set(apt.ox + sp.fx, sp.y, sp.fz);
-    G.rotation.y = sp.rot;
+    G.position.set(h.x, 0.5, h.y); G.add(taken);
   }
-  if (sp.anim === "drawer") {
-    mover = new THREE.Group();
-    const front = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.17, 0.03), mat(0x5a432e));
-    front.position.z = 0.015;
-    const tray = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.4), mat(0x0c0a08));
-    tray.position.set(0, -0.01, -0.2);
-    const knob = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.04), mat(0x9a9a86));
-    knob.position.set(0, 0, 0.045);
-    const inner = buildContents(ids);
-    inner.position.set(0, 0.06, -0.2);
-    taken = inner;
-    mover.add(front, tray, knob, inner);
-  } else if (sp.anim === "fridge" || sp.anim === "cabdoor") {
-    mover = aptDoors[apt.id + "_" + parts[1]];
-    if (!mover) return false;
-  }
-  const isDoor = sp.anim === "fridge" || sp.anim === "cabdoor";
-  const gl = new THREE.PointLight(isDoor && sp.anim === "fridge" ? 0xd8f0c8 : 0xffe2b0, isDoor ? 1.4 : 0.9, isDoor ? 2.4 : 1.8, 2);
-  gl.position.set(0, isDoor ? (sp.anim === "fridge" ? 0.9 : 0.15) : 0.35, isDoor ? 0.1 : 0.3);
-  G.add(gl);
-  if (mover && !isDoor) G.add(mover);
-  worldGroup.add(G);
-  playDrawerSound(sp.anim === "fridge" || sp.anim === "cabdoor");
-  openAnims.push({ G, mover, kind: sp.anim, t: 0, pillow, taken, takeAt: 0.9 + (ids.length - 1) * 1.1 });
+  worldGroup.add(G); openAnims.push({ G, mover, kind: sp ? sp.anim : "contents", pillow, taken, h });
   return true;
 }
-function updateOpenAnims(dt) {
-  for (let i = openAnims.length - 1; i >= 0; i--) {
-    const a = openAnims[i];
-    if (a.search && ["paused", "settings", "inventory", "reading"].includes(state.phase)) continue;
-    a.t += dt;
-    const k = a.t < 0.4 ? a.t / 0.4 : a.t < 2.4 ? 1 : Math.max(0, 1 - (a.t - 2.4) / 0.4);
-    const e = k * k * (3 - 2 * k);
-    if (a.taken && a.t >= a.takeAt) a.taken.visible = false;
-    if (a.kind === "drawer") a.mover.position.z = 0.36 * e;
-    else if (a.kind === "pillow") {
-      const p = a.pillow;
-      p.m.position.set(p.bx, p.by + 0.22 * e, p.bz - 0.12 * e);
-      p.m.rotation.x = -0.9 * e;
-    } else a.mover.rotation.y = -1.9 * e;
-    if (a.t > 2.8) {
-      if (a.pillow) {
-        a.pillow.m.position.set(a.pillow.bx, a.pillow.by, a.pillow.bz);
-        a.pillow.m.rotation.x = 0;
-      }
-      if (a.search) removeFurnitureSearchAnimation(a);
-      else worldGroup.remove(a.G);
-      openAnims.splice(i, 1);
-    }
-  }
+function updateOpenAnims() {
+  // Open containers stay open; only the visibility of items changes as they are taken.
+  for (const a of openAnims) if (a.taken) a.taken.children.forEach(o => {
+    o.visible = !o.userData.lootId || !state.inventory[o.userData.lootId];
+  });
 }
 
 
@@ -6641,7 +6608,6 @@ let bounceTick = 0, bounceDist = 8;
 
 // change batteries: the quick key (R) or Use in the inventory
 function useBatteries() {
-  if (state.search) return false;
   if (state.batteries <= 0 || state.batteryLevel >= 100) return false;
   state.batteries -= 1;
   state.batteryLevel = 100;
@@ -6785,17 +6751,15 @@ function nearestInteractable() {
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
       let label = h.label;
-      if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "Searched: reception drawers" : "Take Key") : "Search Drawer (noisy; hands busy)";
+      let lootKey;
+      if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "Empty: reception drawers" : "Take Staff Key") : "Open drawer " + ((state.flags.drawers || 0) + 1) + ((state.flags.drawers || 0) ? " (previous drawer empty)" : "");
       if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Power On";
       if (h.id === "boards") label = ""; // no prompt: you have to try things
       if (h.loot) {
-        const searched = !!(state.flags.looted || {})[h.id];
-        const cupboard = isDoorSpot(spotOf(h));
-        label = searched ? (cupboard ? ((state.flags.doorsOpenA || {})[h.id] ? "Close (searched)" : h.label + " (searched)") : "Searched: " + h.label.replace(/^(Search|Check|Open)\s+/i, "")) : h.label + " (noisy; hands busy)";
-        if (h.optionalSupply) label = searched ? "Searched: supply case (empty)" : "Search supplies: battery + 2 cans (3.2s; noisy; hands busy)";
+        const action = furnitureAction(h); label = action.label; lootKey = action.lootKey;
       }
       // A completed search is a status marker; actionable doors/lockers still take priority.
-      if (label.startsWith("Searched:")) {
+      if (label.startsWith("Searched:") || label.startsWith("Empty:")) {
         if (d < searchedDist) { searchedDist = d; searchedTarget = { type: "hotspot", id: h.id, label, searched: true }; }
         return;
       }
@@ -6808,7 +6772,7 @@ function nearestInteractable() {
       // that is nearby. The boards are the one silent hotspot that still has to work, and only when no door is in reach.
       if (label === "" && !(h.id === "boards" && !doorTarget)) return;
       doorDist = d;
-      doorTarget = { type: "hotspot", id: h.id, label };
+      doorTarget = { type: "hotspot", id: h.id, label, lootKey };
     }
   });
   if (doorTarget && searchedTarget) doorTarget.searchedNearby = searchedTarget.label;
@@ -6855,7 +6819,6 @@ function startTransition(to) {
 }
 
 function travel(to) {
-  cancelFurnitureSearch();
   playClick();
   yawObject.position.x = to.x;
   yawObject.position.z = to.y;
@@ -6935,11 +6898,6 @@ function updateInteractPrompt() {
     prompt.classList.add("hidden");
     return;
   }
-  if (state.search) {
-    prompt.textContent = "Searching " + Math.min(99, Math.floor(state.search.t / (state.search.duration || FURNITURE_SEARCH_SECONDS) * 100)) + "% — hands busy. Move or " + kn("interact") + " to cancel";
-    prompt.classList.remove("hidden");
-    return;
-  }
   const target = nearestInteractable();
   if (state.held === "axe" && state.inventory.axe && !state.flags.axeSwung && state.phase === "explore" && (!target || !target.label)) {
     prompt.textContent = "[Click] Swing Axe";
@@ -6959,119 +6917,104 @@ function updateInteractPrompt() {
   prompt.classList.remove("hidden");
 }
 
-// Furniture searches use game time, so pausing or reading cannot finish a search or deliver old-run loot.
-const FURNITURE_SEARCH_SECONDS = 1.8;
-const FURNITURE_SEARCH_NOISE_RANGE = 6;
-function removeFurnitureSearchAnimation(a) {
+// Containers open immediately. Their visible contents stay put until the player takes them.
+const FURNITURE_OPEN_NOISE_RANGE = 6;
+function optionalSupplyMask() {
+  if ((state.flags.looted || {})[OPTIONAL_SUPPLIES.id]) return 0;
+  const taken = state.flags.supplyTaken || {};
+  return (taken.battery ? 0 : 1) | (taken.can0 ? 0 : 2) | (taken.can1 ? 0 : 4);
+}
+function furnitureContents(h) {
+  if (h.optionalSupply) {
+    const mask = optionalSupplyMask();
+    return [{ key: "battery", name: "Spare Battery", bit: 1 }, { key: "can0", name: "Tin Can", bit: 2 }, { key: "can1", name: "Tin Can", bit: 4 }].filter(it => mask & it.bit);
+  }
+  return lootList(h).filter(id => ITEMS.some(it => it.id === id) && !state.inventory[id]).map(id => ({ id, key: id, name: ITEMS.find(it => it.id === id).name }));
+}
+function furnitureIsOpen(h) {
+  return !!(isDoorSpot(spotOf(h)) ? (state.flags.doorsOpenA || {})[h.id] : (state.flags.furnitureOpen || {})[h.id]);
+}
+function furnitureAction(h) {
+  const name = h.optionalSupply ? "supply case" : h.label.replace(/^(Search|Check|Open)\s+/i, "");
+  const pillow = spotOf(h)?.sp.anim === "pillow";
+  const items = furnitureContents(h), inspected = !!(state.flags.inspected || {})[h.id];
+  if (!furnitureIsOpen(h)) return { label: (pillow ? "Lift " : "Open ") + name + (inspected ? items.length ? " (items inside)" : " (empty)" : "") };
+  if (!items.length) return { label: (pillow ? "Lower " : "Close ") + name + " (empty)" };
+  let selected = items[0], best = -Infinity;
+  const direction = new THREE.Vector3(), origin = new THREE.Vector3(); camera.getWorldDirection(direction); camera.getWorldPosition(origin);
+  for (const item of items) {
+    const view = openAnims.find(a => a.h.id === h.id);
+    const object = h.optionalSupply ? optionalSupplyVisual?.slots[item.key] : view?.taken.children.find(o => o.userData.lootId === item.key);
+    if (!object) continue;
+    const delta = object.getWorldPosition(new THREE.Vector3()).sub(origin).normalize(), alignment = direction.dot(delta);
+    if (alignment > best) { best = alignment; selected = item; }
+  }
+  return { label: "Take " + selected.name, lootKey: selected.key };
+}
+function removeFurnitureView(index) {
+  const a = openAnims[index];
+  if (a.pillow) {
+    const p = a.pillow; p.m.position.set(p.bx, p.by, p.bz); p.m.rotation.x = 0;
+  }
   worldGroup.remove(a.G);
-  // Search overlays own these temporary resources; cabinet doors and pillows stay in the world.
   const disposed = new Set();
   a.G.traverse(o => {
-    const resources = [o.geometry, ...(Array.isArray(o.material) ? o.material : [o.material])];
-    for (const r of resources) if (r && !disposed.has(r)) { disposed.add(r); r.dispose(); }
+    for (const resource of [o.geometry, ...(Array.isArray(o.material) ? o.material : [o.material])]) if (resource && !disposed.has(resource)) { disposed.add(resource); resource.dispose(); }
     if (o.isLight) o.dispose();
   });
+  openAnims.splice(index, 1);
 }
-function cancelFurnitureSearch() {
-  const s = state.search;
-  if (!s) return;
-  state.search = null;
-  for (let i = openAnims.length - 1; i >= 0; i--) {
-    const a = openAnims[i];
-    if (a.search !== s) continue;
-    if (a.pillow) {
-      const p = a.pillow;
-      p.m.position.set(p.bx, p.by, p.bz);
-      p.m.rotation.x = 0;
-    }
-    removeFurnitureSearchAnimation(a);
-    openAnims.splice(i, 1);
-  }
+function clearFurnitureViews() {
+  for (let i = openAnims.length - 1; i >= 0; i--) removeFurnitureView(i);
 }
-function startFurnitureSearch(h) {
-  if (state.phase !== "explore" || state.search || state.searchLoot || state.reach || state.swing || state.transition || state.hiding || state.activeNpc) return;
-  if ((state.flags.looted || {})[h.id]) return;
+function restoreFurnitureContents() {
+  for (const h of HOTSPOTS) if (h.loot && !h.optionalSupply && levelOf(h.x) === levelOf(yawObject.position.x) && furnitureIsOpen(h)) startOpenAnim(h);
+  updateOpenAnims();
+}
+function interactFurniture(h, requestedKey) {
+  if (state.phase !== "explore" || state.reach || state.swing || state.transition || state.hiding || state.activeNpc) return;
   const p = yawObject.position;
-  if (Math.hypot(p.x - h.x, p.z - h.y) >= 1.4) return;
+  if (levelOf(p.x) !== levelOf(h.x) || Math.hypot(p.x - h.x, p.z - h.y) >= 1.4) return;
   if (h.optionalSupply && (!insideOptionalSupplyRoom(p.x, p.z) || !hasLineOfSight(p.x, p.z, h.x, h.y))) return;
-  const s = state.search = { h, t: 0, x: p.x, z: p.z, level: levelOf(p.x), rustled: false, duration: h.optionalSupply ? OPTIONAL_SUPPLIES.seconds : FURNITURE_SEARCH_SECONDS, noiseRange: h.optionalSupply ? OPTIONAL_SUPPLIES.noiseRange : FURNITURE_SEARCH_NOISE_RANGE };
-  emitHunterNoise(h.x, h.y, s.noiseRange, "search");
-  if (isDoorSpot(spotOf(h))) {
-    if (!(state.flags.doorsOpenA || {})[h.id]) toggleDoor(h);
-    else playDrawerSound(true);
-  } else {
-    const count = openAnims.length;
-    if (!startOpenAnim(h)) playDrawerSound(!!h.optionalSupply);
-    for (let i = count; i < openAnims.length; i++) {
-      openAnims[i].search = s;
-      openAnims[i].takeAt = s.duration;
-    }
-  }
-}
-function updateFurnitureSearch(dt) {
-  if (["paused", "settings", "inventory", "reading"].includes(state.phase)) return;
-  if (state.phase !== "explore" || state.transition || state.hiding || state.activeNpc) {
-    cancelFurnitureSearch();
-    if (state.phase !== "explore") state.searchLoot = null;
+  const items = furnitureContents(h);
+  if (!furnitureIsOpen(h)) {
+    state.flags.inspected = state.flags.inspected || {}; state.flags.inspected[h.id] = true;
+    state.flags.furnitureOpen = state.flags.furnitureOpen || {}; state.flags.furnitureOpen[h.id] = true;
+    if (!items.length) { state.flags.looted = state.flags.looted || {}; state.flags.looted[h.id] = true; }
+    if (isDoorSpot(spotOf(h))) { toggleDoor(h); startOpenAnim(h); }
+    else { playDrawerSound(!!h.optionalSupply); if (!h.optionalSupply) startOpenAnim(h); }
+    if (h.optionalSupply && optionalSupplyVisual) optionalSupplyVisual.lid.rotation.x = -2.2;
+    emitHunterNoise(h.x, h.y, h.optionalSupply ? OPTIONAL_SUPPLIES.noiseRange : FURNITURE_OPEN_NOISE_RANGE, "container");
     return;
   }
-  // Deliver multiple finds in order, waiting for each paper to close before the next.
-  const q = state.searchLoot;
-  if (q) {
-    q.t -= dt;
-    if (q.t <= 0) {
-      const id = q.ids.shift(); q.t = 1.1;
-      if (!q.ids.length) state.searchLoot = null;
-      collectItem(id);
+  if (items.length) {
+    const item = requestedKey ? items.find(it => it.key === requestedKey) : items[0];
+    if (!item) return;
+    state.flags.looted = state.flags.looted || {};
+    if (h.optionalSupply) {
+      state.flags.supplyTaken = state.flags.supplyTaken || {}; state.flags.supplyTaken[item.key] = true;
+      if (item.key === "battery") state.batteries = (state.batteries || 0) + 1;
+      else state.cans = (state.cans || 0) + 1;
+      if (items.length === 1) state.flags.looted[h.id] = true;
+      showPickup(item.name); playClick(); buildWorld();
+    } else {
+      if (items.length === 1) state.flags.looted[h.id] = true;
+      collectItem(item.id); updateOpenAnims();
     }
     return;
   }
-  const s = state.search;
-  if (!s) return;
-  const p = yawObject.position;
-  const moving = ["w", "a", "s", "d", "arrowup", "arrowdown"].some(k => keys.has(k)) || Math.hypot(padMoveX, padMoveY) > 0.1;
-  if (moving || levelOf(p.x) !== s.level || Math.hypot(p.x - s.x, p.z - s.z) > 0.15 || Math.hypot(p.x - s.h.x, p.z - s.h.y) >= 1.4) {
-    cancelFurnitureSearch();
-    return;
+  state.flags.furnitureOpen = state.flags.furnitureOpen || {}; state.flags.furnitureOpen[h.id] = false;
+  if (isDoorSpot(spotOf(h))) toggleDoor(h);
+  else {
+    const index = openAnims.findIndex(a => a.h.id === h.id); if (index >= 0) removeFurnitureView(index);
+    playDrawerSound(!!h.optionalSupply);
   }
-  s.t += dt;
-  if (!s.rustled && s.t >= s.duration / 2) {
-    s.rustled = true;
-    emitHunterNoise(s.h.x, s.h.y, s.noiseRange, "search");
-    playDrawerSound(!!s.h.optionalSupply);
-  }
-  if (s.t < s.duration) return;
-  s.completed = true;
-  state.search = null;
-  if (s.h.id === "drawers") {
-    const n = state.flags.drawers || 0;
-    if (n < 3) {
-      state.flags.drawers = n + 1;
-      playClick();
-      addLog(["Rubber bands. A dead pager.", "Old menus and receipts.", "A brass key on a tag: STAFF."][n]);
-      buildWorld();
-    }
-    return;
-  }
-  state.flags.looted = state.flags.looted || {};
-  state.flags.looted[s.h.id] = true;
-  if (lootMeshes[s.h.id]) lootMeshes[s.h.id].visible = false;
-  if (s.h.optionalSupply) {
-    state.batteries = (state.batteries || 0) + 1;
-    state.cans = (state.cans || 0) + 2;
-    showPickup("1 spare battery + 2 empty cans");
-    buildWorld();
-    return;
-  }
-  const ids = lootList(s.h);
-  if (ids.length) {
-    if (ids.length > 1) state.searchLoot = { ids: ids.slice(1), t: 1.1 };
-    collectItem(ids[0]);
-  }
+  if (h.optionalSupply && optionalSupplyVisual) optionalSupplyVisual.lid.rotation.x = 0;
+  emitHunterNoise(h.x, h.y, h.optionalSupply ? OPTIONAL_SUPPLIES.noiseRange : FURNITURE_OPEN_NOISE_RANGE, "container");
 }
 
 function handleInteract(pre) {
-  if (state.search) { cancelFurnitureSearch(); return; }
+  if (state.phase !== "explore" || state.transition) return;
   if (state.activeNpc || state.flags.tut === "open" || (state.reach && !pre)) return;
   if (state.hiding) { exitHide(false); return; }
   const target = pre || nearestInteractable();
@@ -7157,7 +7100,10 @@ function handleInteract(pre) {
           buildWorld();
         }
       } else {
-        startFurnitureSearch(h);
+        state.flags.drawers = n + 1; playDrawerSound(false);
+        emitHunterNoise(h.x, h.y, FURNITURE_OPEN_NOISE_RANGE, "container");
+        addLog(["Rubber bands. A dead pager.", "Old menus and receipts.", "A brass key on a tag: STAFF."][n]);
+        buildWorld();
       }
     } else if (h.id === "guestLog") {
       openPaper(GUEST_PAPER);
@@ -7192,11 +7138,8 @@ function handleInteract(pre) {
       openPaper({ draw: drawBasementRouteBoard });
     } else if (h.paper) {
       openPaper(h.paper);
-    } else if (h.loot && isDoorSpot(spotOf(h))) {
-      if ((state.flags.looted || {})[h.id]) toggleDoor(h);
-      else startFurnitureSearch(h);
     } else if (h.loot) {
-      startFurnitureSearch(h);
+      interactFurniture(h, target.lootKey);
     } else if (h.go) travel(h.go);
     else {
       playClick();
@@ -7211,6 +7154,7 @@ function handleInteract(pre) {
 
 function collectItem(id) {
   const item = ITEMS.find((it) => it.id === id);
+  if (!item || state.inventory[id]) return;
   state.inventory[id] = true;
   if (!item.note) showPickup(item.name);
   if (item.note) openPaper(item);
@@ -7231,7 +7175,6 @@ const HELD_ORDER = ["flashlight", "axe", "hands"];
 const HELD_NAMES = { flashlight: "Flashlight", axe: "Axe", hands: "Empty Hands" };
 
 function equip(id) {
-  if (state.search) return;
   if (!state.inventory[id] || state.held === id) return;
   if (state.held === "flashlight") state.flashlightOn = false;
   state.held = id;
@@ -8268,8 +8211,6 @@ const DEATH_TIPS = [
 ];
 let tipIdx = 0;
 function caughtByEntity(cause, source) {
-  cancelFurnitureSearch();
-  state.searchLoot = null;
   let tip = DEATH_TIPS[tipIdx++ % DEATH_TIPS.length];
   if (cause === "hide") tip = "Hold Shift while it stands outside the locker.";
   else if (cause === "husk") tip = "When it draws its arms back, use the light or step aside. An axe hit buys time to escape.";
@@ -9506,7 +9447,6 @@ function playCanRoll(x, z) {
   n.connect(bp).connect(g).connect(out); n.start(t + 0.1); n.stop(t + 1.35);
 }
 function throwCan() {
-  if (state.search) return;
   if (!(state.cans > 0) || state.hiding || state.reach) return;
   state.cans--;
   const p = yawObject.position, yw = yawObject.rotation.y, pt = camera.rotation.x;
@@ -10237,7 +10177,6 @@ function gameLoop() {
   tryMovePlayer(dt);
   checkJohnRoom();
   updateStory(dt);
-  updateFurnitureSearch(dt);
   updateEntity(dt);
   updateOptionalSupplies(dt);
   updateHusks(dt);
