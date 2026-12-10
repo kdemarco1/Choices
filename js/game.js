@@ -809,6 +809,8 @@ function resetRun() {
   state.activeNpc = null;
   state.dialogueNode = "start";
   state.entity = { mode: "idle", timer: 0, x: 0, z: 0, beat: 0, dark: 0, path: null, repath: 0 };
+  state.hunterNoise = null;
+  state.distract = null;
   entityGroup.scale.set(1, 1, 1);
   entityGroup.visible = false;
   clearScares();
@@ -1457,6 +1459,7 @@ function swingAxe() {
   if (state.phase !== "explore" || state.activeNpc || state.transition || state.flags.tut === "open") return;
   if (state.held !== "axe" || !state.inventory.axe || state.swing) return;
   state.swing = { t: 0, hit: false };
+  emitHunterNoise(yawObject.position.x, yawObject.position.z, 8, "axe");
   state.flags.axeSwung = true;
   playClick();
 }
@@ -4387,7 +4390,11 @@ function getWallMats() {
     const color = makeWallTexture(style, seed);
     const t = configureSurfaceTexture(new THREE.CanvasTexture(color));
     const detail = makeSurfaceDetails("wall:" + style, color.width, color.height, seed);
-    return new THREE.MeshStandardMaterial({ map: t, ...detail, bumpScale: 0.02, roughness: 1 });
+    const material = new THREE.MeshStandardMaterial({ map: t, ...detail, bumpScale: 0.02, roughness: 1 });
+    material.userData.wallStyle = style;
+    material.userData.wallSeed = seed;
+    material.userData.wallVariation = 0;
+    return material;
   };
   wallMatCache = { f2a: mk("apt2", 71), f2b: mk("apt3", 73), f2c: mk("hall", 75), f2d: mk("john", 77), hall: mk("hall", 11), lobby: mk("lobby", 23), apt2: mk("apt2", 37), apt3: mk("apt3", 41), john: mk("john", 53), staff: mk("staff", 61) };
   return wallMatCache;
@@ -4400,7 +4407,7 @@ function aptStyleOfCol(col) {
   return null;
 }
 // materials for the six faces of one wall block (+x, -x, +y, -y, +z south, -z north)
-function wallMatsFor(col, row) {
+function baseWallMatsFor(col, row) {
   const W = getWallMats();
   if (col >= 21 && col < 46) {
     // second floor: each room has its own wall colour; the corridor is plain
@@ -4424,6 +4431,32 @@ function wallMatsFor(col, row) {
   if (row === 9) return [W.hall, W.hall, W.hall, W.hall, W.lobby, W.hall]; // the lobby wall: hallway on the north face
   if (row <= 12) return W.lobby;
   return W.hall;
+}
+
+// Stable wall-wear variants keep room palettes and panel/rail geometry intact.
+// Share the original height/roughness maps: stains and peeling are color only.
+const wallVariantCache = new WeakMap();
+function wallMatsFor(col, row) {
+  const base = baseWallMatsFor(col, row);
+  const vary = (material, face) => {
+    const style = material.userData.wallStyle;
+    if (!style) return material;
+    const hash = (Math.imul(col, 73856093) ^ Math.imul(row, 19349663) ^ Math.imul(face + 1, 83492791)) >>> 0;
+    const index = hash % 3;
+    if (index === 0) return material;
+    let variants = wallVariantCache.get(material);
+    if (!variants) { variants = [material]; wallVariantCache.set(material, variants); }
+    if (!variants[index]) {
+      const variant = material.clone();
+      const color = makeWallTexture(style, material.userData.wallSeed + index * 1019);
+      lockTextureVariantEdges(color, material.map.image);
+      variant.map = configureSurfaceTexture(new THREE.CanvasTexture(color));
+      variant.userData.wallVariation = index;
+      variants[index] = variant;
+    }
+    return variants[index];
+  };
+  return Array.isArray(base) ? base.map(vary) : vary(base, 0);
 }
 
 function makeFloorTexture(kind, seed) {
@@ -4475,26 +4508,65 @@ function makeFloorTexture(kind, seed) {
   }
   return c;
 }
+// Four seeded floor tiles form a larger repeat without enlarging the boards,
+// checker tiles or runner motifs. Lock their edge pixels to the original tile.
+function lockTextureVariantEdges(canvas, reference) {
+  const ctx = canvas.getContext("2d"), w = canvas.width, h = canvas.height;
+  const image = ctx.getImageData(0, 0, w, h);
+  const base = reference.getContext("2d").getImageData(0, 0, w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const distance = Math.min(x, y, w - 1 - x, h - 1 - y);
+    if (distance >= 8) continue;
+    const t = distance / 8, weight = t * t * (3 - 2 * t), i = (y * w + x) * 4;
+    for (let channel = 0; channel < 4; channel++) image.data[i + channel] = base.data[i + channel] * (1 - weight) + image.data[i + channel] * weight;
+  }
+  ctx.putImageData(image, 0, 0);
+}
+function makeFloorAtlas(kind) {
+  const size = 256, seed = kind.length * 13;
+  const original = { map: makeFloorTexture(kind, seed), ...makeSurfaceDetails(kind, size, size, seed) };
+  const names = ["map", "bumpMap", "roughnessMap"], canvases = {};
+  names.forEach((name) => { const c = document.createElement("canvas"); c.width = c.height = size * 2; canvases[name] = c; });
+  for (let index = 0; index < 4; index++) {
+    const tileSeed = seed + index * 1019;
+    const tile = index === 0 ? original : { map: makeFloorTexture(kind, tileSeed), ...makeSurfaceDetails(kind, size, size, tileSeed) };
+    names.forEach((name) => {
+      const image = name === "map" ? tile[name] : tile[name].image;
+      const reference = name === "map" ? original[name] : original[name].image;
+      if (index !== 0) lockTextureVariantEdges(image, reference);
+      const pixels = image.getContext("2d").getImageData(0, 0, size, size);
+      canvases[name].getContext("2d").putImageData(pixels, (index % 2) * size, Math.floor(index / 2) * size);
+    });
+    // These intermediate detail textures are never uploaded to the renderer.
+    if (index !== 0) { tile.bumpMap.dispose(); tile.roughnessMap.dispose(); }
+  }
+  original.bumpMap.dispose(); original.roughnessMap.dispose();
+  const maps = {};
+  names.forEach((name) => {
+    const texture = configureSurfaceTexture(new THREE.CanvasTexture(canvases[name]));
+    if (name !== "map") texture.colorSpace = THREE.NoColorSpace;
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    maps[name] = texture;
+  });
+  return maps;
+}
 const floorTexCache = {};
 function floorPatch(kind, x0, z0, w, d, tile, y) {
   if (!floorTexCache[kind]) {
-    const seed = kind.length * 13;
-    const color = makeFloorTexture(kind, seed);
-    const t = configureSurfaceTexture(new THREE.CanvasTexture(color));
-    const detail = makeSurfaceDetails(kind, color.width, color.height, seed);
-    floorTexCache[kind] = { map: t, ...detail };
-    Object.values(floorTexCache[kind]).forEach((texture) => {
-      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
-    });
+    floorTexCache[kind] = makeFloorAtlas(kind);
   }
+  const offset = (Math.imul(Math.round(x0 * 100), 31) ^ Math.imul(Math.round(z0 * 100), 17)) >>> 0;
   const maps = {};
   Object.entries(floorTexCache[kind]).forEach(([name, texture]) => {
     maps[name] = texture.clone();
-    maps[name].repeat.set(w / tile, d / tile);
+    maps[name].repeat.set(w / (tile * 2), d / (tile * 2));
+    maps[name].offset.set((offset & 1) * 0.5, ((offset >>> 1) & 1) * 0.5);
     maps[name].needsUpdate = true;
   });
   const bumpScale = kind === "tile" ? 0.012 : kind === "carpet" || kind === "runner" ? 0.004 : 0.008;
   const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ ...maps, bumpScale, roughness: 1 }));
+  m.material.userData.floorKind = kind;
+  m.material.userData.floorTileSize = tile;
   m.rotation.x = -Math.PI / 2;
   m.position.set(x0 + w / 2, y || 0.004, z0 + d / 2);
   worldGroup.add(m);
@@ -6723,6 +6795,7 @@ function handleInteract(pre) {
     addLog(f.text);
   } else if (target.type === "door") {
     const door = doorList().find((d) => d.id === target.id);
+    emitHunterNoise(door.x, door.y, 8, "door");
     if (isDoorOpen(door)) {
       const e = state.entity;
       const blocked = (e.mode === "active" && Math.hypot(e.x - door.x, e.z - door.y) < 1.1) || husks.some((h) => h.mode !== "dead" && h.mode !== "gone" && Math.hypot(h.x - door.x, h.z - door.y) < 1.0);
@@ -7707,6 +7780,7 @@ function spawnEntity() {
   state.entity.dark = 0;
   state.entity.repath = 0;
   state.entity.path = null;
+  resetHunterPerception(state.entity);
   if (!state.flags.entitySeen) state.flags.entitySeen = true;
   return true;
 }
@@ -7951,11 +8025,146 @@ function entityStep(e, mx, mz) {
   if (isWall(e.x, e.z)) { e.x = ox; e.z = oz; } // never end up inside a wall
 }
 
+// The hunter pursues evidence, never an unseen player's live coordinates.
+const HUNTER_MEMORY_SECONDS = 12;
+const HUNTER_SEARCH_SECONDS = 5;
+const HUNTER_SIGHT_COS = Math.cos(Math.PI * 0.4); // 144-degree forward field
+function resetHunterPerception(e) {
+  e.awareness = { state: "patrol", goal: null, memory: 0, searchLeft: 0,
+    anchor: null, waypoint: 0, wait: 0, time: 0, knownLocker: null,
+    ignoreLocker: null, heardCan: null, heardNoise: null, seesPlayer: false };
+  e.facing = 0;
+  e.chase = 0; e.running = false; e.react = 0; e.stare = 0; e.wasBeam = false;
+  e.noticed = 0; e.search = 0; e.stuck = 0; e.path = null; e.repath = 0;
+  e.sx = e.x; e.sz = e.z;
+  return e.awareness;
+}
+function hunterCanSee(e, x, z) {
+  if (levelOf(e.x) !== levelOf(x)) return false;
+  const dx = x - e.x, dz = z - e.z, distance = Math.hypot(dx, dz);
+  if (distance >= ENTITY_SIGHT || !hasLineOfSight(e.x, e.z, x, z)) return false;
+  if (distance < 1.5) return true; // close awareness still needs clear sight
+  const facing = Number.isFinite(e.facing) ? e.facing : 0;
+  return (Math.sin(facing) * dx + Math.cos(facing) * dz) / distance > HUNTER_SIGHT_COS;
+}
+function hunterHears(e, x, z, range) {
+  if (levelOf(e.x) !== levelOf(x)) return false;
+  const reach = hasLineOfSight(e.x, e.z, x, z) ? range : range * 0.6;
+  return Math.hypot(x - e.x, z - e.z) < reach;
+}
+function emitHunterNoise(x, z, range, kind) {
+  state.hunterNoise = { x, z, range, kind, t: 1 };
+}
+function rememberHunterGoal(e, x, z, kind) {
+  const a = e.awareness || resetHunterPerception(e), old = a.goal;
+  if (!old || old.kind !== kind || Math.hypot(old.x - x, old.z - z) > 0.25) {
+    e.path = null; e.repath = 0; e.stuck = 0;
+  }
+  a.goal = { x, z, kind }; // copy the observation, never retain the player object
+  a.state = kind === "seen" ? "chase" : kind === "search" ? "search" : kind === "patrol" ? "patrol" : "investigate";
+  a.memory = kind === "search" || kind === "patrol" ? 0 : HUNTER_MEMORY_SECONDS;
+  if (kind !== "search") { a.anchor = null; a.searchLeft = 0; }
+  if (kind !== "locker") a.knownLocker = null;
+}
+function forgetHunterGoal(e) {
+  const a = e.awareness;
+  a.goal = null; a.memory = 0; a.anchor = null; a.searchLeft = 0;
+  a.knownLocker = null; a.state = "patrol"; a.wait = 0.6;
+  e.chase = 0; e.running = false; e.path = null; e.repath = 0; e.stuck = 0;
+}
+function hunterWaypoint(e, searching) {
+  const a = e.awareness;
+  if (!searching) {
+    const places = ENTITY_SPAWNS_BY_LEVEL[e.level] || [];
+    for (let i = 0; i < places.length; i++) {
+      const [x, z] = places[(a.waypoint++) % places.length];
+      if (Math.hypot(x - e.x, z - e.z) > 1.5 && canStand(x, z) && entityPath(e.x, e.z, x, z)) return { x, z };
+    }
+  }
+  const center = searching ? a.anchor : e;
+  const offsets = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, 1], [-1, 1], [-1, -1], [1, -1]];
+  for (let i = 0; i < offsets.length; i++) {
+    const [dx, dz] = offsets[(a.waypoint++) % offsets.length];
+    const x = Math.floor(center.x) + dx + 0.5, z = Math.floor(center.z) + dz + 0.5;
+    if (levelOf(x) === e.level && Math.hypot(x - e.x, z - e.z) > 0.4 && cellFree(Math.floor(x), Math.floor(z)) && canStand(x, z) && entityPath(e.x, e.z, x, z)) return { x, z };
+  }
+  return null;
+}
+function updateHunterPerception(e, dt, inBeam, breaking) {
+  const a = e.awareness || resetHunterPerception(e), p = yawObject.position, hiding = state.hiding;
+  a.time += dt; a.wait = Math.max(0, a.wait - dt); a.memory = Math.max(0, a.memory - dt);
+  e.chase = Math.max(0, (e.chase || 0) - dt);
+  if (a.ignoreLocker) a.ignoreLocker.t = Math.max(0, a.ignoreLocker.t - dt);
+  a.seesPlayer = false;
+  if (breaking) { a.state = "scripted"; a.goal = { x: p.x, z: p.z, kind: "breaker" }; return a; }
+  if (!hiding && (inBeam || hunterCanSee(e, p.x, p.z))) {
+    a.seesPlayer = true;
+    rememberHunterGoal(e, p.x, p.z, "seen"); e.chase = 3;
+    return a;
+  }
+  const ignored = hiding && a.ignoreLocker && a.ignoreLocker.t > 0 && Math.hypot(hiding.fx - a.ignoreLocker.x, hiding.fz - a.ignoreLocker.z) < 0.25;
+  if (hiding && levelOf(hiding.fx) === e.level && !hiding.held && !ignored && Math.hypot(hiding.fx - e.x, hiding.fz - e.z) < 1.8 && hasLineOfSight(e.x, e.z, hiding.fx, hiding.fz)) {
+    if (!a.knownLocker || Math.hypot(a.knownLocker.x - hiding.fx, a.knownLocker.z - hiding.fz) > 0.25) { e.noticed = 0; e.search = 0; }
+    a.knownLocker = { x: hiding.fx, z: hiding.fz };
+    rememberHunterGoal(e, hiding.fx, hiding.fz, "locker");
+    return a;
+  }
+  if (!hiding && sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && hunterHears(e, p.x, p.z, 10)) {
+    rememberHunterGoal(e, p.x, p.z, "sprint"); e.chase = 0;
+    return a;
+  }
+  const noise = state.hunterNoise;
+  if (!a.knownLocker && noise && noise.t > 0 && a.heardNoise !== noise && hunterHears(e, noise.x, noise.z, noise.range)) {
+    a.heardNoise = noise;
+    if (noise.kind === "gasp") a.ignoreLocker = null;
+    rememberHunterGoal(e, noise.x, noise.z, "noise"); e.chase = 0;
+    return a;
+  }
+  const can = state.distract;
+  // A fresh impact can override remembered pursuit once direct sight is broken.
+  if (!a.knownLocker && can && can.t > 6.5 && a.heardCan !== can && hunterHears(e, can.x, can.z, 14)) {
+    a.heardCan = can;
+    rememberHunterGoal(e, can.x, can.z, "can"); e.chase = 0;
+    return a;
+  }
+  if (a.goal && !["patrol", "search"].includes(a.goal.kind) && a.memory <= 0) forgetHunterGoal(e);
+  if (a.state === "chase") a.state = "investigate";
+  if (a.goal && !["patrol", "search"].includes(a.goal.kind)) {
+    const distance = Math.hypot(a.goal.x - e.x, a.goal.z - e.z);
+    const emptyLocker = a.goal.kind === "locker" && distance < 1 && hasLineOfSight(e.x, e.z, a.goal.x, a.goal.z) && (!hiding || Math.hypot(hiding.fx - a.goal.x, hiding.fz - a.goal.z) > 0.25);
+    if ((a.goal.kind !== "locker" && distance < 0.6) || emptyLocker) {
+      a.anchor = { x: a.goal.x, z: a.goal.z }; a.goal = null;
+      a.knownLocker = null; a.state = "search"; a.searchLeft = HUNTER_SEARCH_SECONDS;
+      e.chase = 0; e.path = null; e.repath = 0;
+    }
+  }
+  if (a.state === "search") {
+    a.searchLeft -= dt;
+    if (a.searchLeft <= 0) forgetHunterGoal(e);
+    else if (a.wait <= 0 && (!a.goal || Math.hypot(a.goal.x - e.x, a.goal.z - e.z) < 0.4)) {
+      const next = hunterWaypoint(e, true);
+      if (next) { rememberHunterGoal(e, next.x, next.z, "search"); a.wait = 0.35; }
+      else { a.goal = null; a.wait = 0.6; }
+    }
+  }
+  if (a.state === "patrol") {
+    if (a.goal && Math.hypot(a.goal.x - e.x, a.goal.z - e.z) < 0.4) { a.goal = null; a.wait = 0.8; e.path = null; }
+    if (!a.goal && a.wait <= 0) {
+      const next = hunterWaypoint(e, false);
+      if (next) rememberHunterGoal(e, next.x, next.z, "patrol");
+      else a.wait = 1;
+    }
+  }
+  return a;
+}
+
 function updateEntity(dt) {
   const e = state.entity;
   entityTension = 0;
   const breaking = state.phase === "breaker";
   if ((state.phase !== "explore" && !breaking) || state.flags.tut === "open") return;
+  if (state.hunterNoise) state.hunterNoise.t = Math.max(0, state.hunterNoise.t - dt);
+  if (state.distract) state.distract.t = Math.max(0, state.distract.t - dt);
   if (e.mode === "vanishing") {
     // the lights came on: it flickers, shrinks and is gone
     e.timer -= dt;
@@ -8005,14 +8214,15 @@ function updateEntity(dt) {
 
   // active
   if (isOutside()) {
+    if (e.awareness) forgetHunterGoal(e);
     entityGroup.visible = false;
     setFear(0);
     return;
   }
   const p = yawObject.position;
-  if (state.distract) state.distract.t -= dt;
   const inBeam = !breaking && entityInBeam(e); // both hands are on the panel: no light, no beam
   const lit = (!breaking && hasFlashlightOn()) || groundLit();
+  const awareness = updateHunterPerception(e, dt, inBeam, breaking);
 
   // the longer you stay in the dark, the faster it comes
   if (inBeam) e.dark = Math.max(0, (e.dark || 0) - dt * 3);
@@ -8043,16 +8253,9 @@ function updateEntity(dt) {
   } else {
     speed = ENTITY_SPEED_DARK + k * k * (ENTITY_SPEED_RUSH - ENTITY_SPEED_DARK);
   }
-  // it sees you: it runs. Only the beam (it backs off) or a shut door stops it.
+  // Charge only on sight or briefly toward the last place actually seen.
   if (!inBeam && !breaking) {
-    const sees = Math.hypot(p.x - e.x, p.z - e.z) < ENTITY_SIGHT && hasLineOfSight(e.x, e.z, p.x, p.z);
-    const dist = Math.hypot(p.x - e.x, p.z - e.z);
-    const heard = !state.hiding && ((sprintK > 0.5 && dist < 10) || (loudT > 0.3 && dist < 12));
-    if (state.hiding) e.chase = 0; // it can't see you in there
-    else if (sees) e.chase = 3;
-    else if (heard) e.chase = Math.max(e.chase || 0, 1.5); // it heard you running
-    else e.chase = Math.max(0, (e.chase || 0) - dt);
-    if (e.chase > 0) {
+    if (e.chase > 0 && awareness.goal && awareness.goal.kind === "seen") {
       e.react = Math.max(0, (e.react || 0) - dt);
       speed = Math.max(speed, ENTITY_CHASE_SPEED * ((state.flags.hunts || 0) <= 2 ? 0.86 : 1) * (1 - e.react / 1.0)); // it spots you, rears up for a beat, THEN bolts
       if (!e.running) {
@@ -8061,18 +8264,22 @@ function updateEntity(dt) {
         joltCamera(0.9);
         if (sinceScare() > 6) { playSting(); playVoice("gasp", 0.8, 2); markScare(); }
       }
-    } else e.running = false;
+    } else {
+      e.running = false;
+      const cap = awareness.state === "search" ? 1.0 : awareness.state === "patrol" ? 1.1 : 1.6;
+      speed = awareness.goal ? Math.min(speed, cap) : 0;
+    }
   } else e.running = false;
 
-  const dst = state.distract && state.distract.t > 0 && !(e.chase > 0) && !state.hiding && !inBeam ? state.distract : null; // it heard a noise somewhere else
+  const target = awareness.goal;
   if (breaking && state.breaker) {
     // it arrives exactly as the time runs out, getting faster the whole way
     const b = state.breaker;
     speed = (b.L0 / BREAKER_TIME) * (0.5 + Math.min(1, b.t / BREAKER_TIME));
   }
   const step = speed * dt;
-  let faceX = p.x - e.x;
-  let faceZ = p.z - e.z;
+  let faceX = inBeam ? p.x - e.x : target ? target.x - e.x : 0;
+  let faceZ = inBeam ? p.z - e.z : target ? target.z - e.z : 0;
   if (dir < 0) {
     // recoil straight back, still blocked by walls
     const d0 = Math.hypot(faceX, faceZ) || 1;
@@ -8080,22 +8287,22 @@ function updateEntity(dt) {
   } else {
     // follow a path around walls, doors and furniture
     e.repath = (e.repath || 0) - dt;
-    if (e.repath <= 0 || !e.path) {
-      e.path = entityPath(e.x, e.z, dst ? dst.x : state.hiding ? state.hiding.fx : p.x, dst ? dst.z : state.hiding ? state.hiding.fz : p.z);
+    if (target && (e.repath <= 0 || !e.path)) {
+      e.path = entityPath(e.x, e.z, target.x, target.z);
       e.repath = 0.2;
     }
-    let tx = dst ? dst.x : state.hiding ? state.hiding.fx : p.x;
-    let tz = dst ? dst.z : state.hiding ? state.hiding.fz : p.z;
+    let tx = target ? target.x : e.x;
+    let tz = target ? target.z : e.z;
     if (e.path && e.path.length > 1) {
       // aim for the centre of the next cell; when close to the last one, go straight for the player
       const next = e.path[1];
       tx = next[0] + 0.5;
       tz = next[1] + 0.5;
-      if (!dst && e.path.length === 2 && Math.hypot(p.x - e.x, p.z - e.z) < 1.2 && hasLineOfSight(e.x, e.z, p.x, p.z)) {
-        tx = p.x;
-        tz = p.z;
+      if (target && e.path.length === 2 && Math.hypot(target.x - e.x, target.z - e.z) < 1.2 && hasLineOfSight(e.x, e.z, target.x, target.z)) {
+        tx = target.x;
+        tz = target.z;
       }
-    } else if (!e.path) {
+    } else if (target && !e.path) {
       tx = e.x; // no way through right now (a closed door): it waits, pounding on it, then loses interest
       tz = e.z;
       e.stuck = (e.stuck || 0) + dt;
@@ -8114,9 +8321,8 @@ function updateEntity(dt) {
     const mx = tx - e.x;
     const mz = tz - e.z;
     const md = Math.hypot(mx, mz);
-    const sniffing = state.hiding && Math.hypot(state.hiding.fx - e.x, state.hiding.fz - e.z) < 1.0;
-    if (dst && md < 1.3) dst.t = Math.min(dst.t, 2.5); // it reaches the noise, looks around, then gives up
-    if (md > 0.02 && !sniffing && !(dst && md < 0.9)) {
+    const inspecting = target && target.kind === "locker" && Math.hypot(target.x - e.x, target.z - e.z) < 0.9;
+    if (target && md > 0.02 && !inspecting) {
       const s = Math.min(step, md);
       entityStep(e, (mx / md) * s, (mz / md) * s);
       faceX = mx;
@@ -8134,7 +8340,10 @@ function updateEntity(dt) {
   }
   const near = Math.max(0, Math.min(1, 1 - (nd - ENTITY_CATCH_DIST) / 6));
   entityGroup.position.set(e.x + (inBeam ? (Math.random() - 0.5) * 0.03 : 0), 0, e.z + (inBeam ? (Math.random() - 0.5) * 0.03 : 0));
-  entityGroup.rotation.y = dst ? Math.atan2(dst.x - e.x, dst.z - e.z) : Math.atan2(p.x - e.x, p.z - e.z);
+  if (inBeam || breaking || awareness.seesPlayer) e.facing = Math.atan2(p.x - e.x, p.z - e.z);
+  else if (target && Math.hypot(faceX, faceZ) > 0.02) e.facing = Math.atan2(faceX, faceZ);
+  else e.facing = (e.facing || 0) + dt * 0.65;
+  entityGroup.rotation.y = e.facing;
   entityGroup.scale.set(1, 1, 1);
   entityGroup.visible = true;
   animateEntity(dt, speed, near, inBeam);
@@ -8152,12 +8361,18 @@ function updateEntity(dt) {
   if (state.hiding) {
     // it stands outside the locker and sniffs: hold your breath and it eventually gives up; gasp and it opens the door
     const hz = Math.hypot(state.hiding.fx - e.x, state.hiding.fz - e.z);
-    if (hz < 3.2) {
+    const known = awareness.knownLocker;
+    if (known && Math.hypot(known.x - state.hiding.fx, known.z - state.hiding.fz) < 0.25 && hz < 1.6 && hasLineOfSight(e.x, e.z, known.x, known.z)) {
       e.breathT = (e.breathT || 0) - dt;
       if (e.breathT <= 0 && hz < 2.4) { e.breathT = 1.6 + Math.random() * 1.2; try { playBreathBehind(); } catch (x) {} } // you can hear it breathing outside the door
-      if (state.hiding.held) { e.noticed = Math.max(0, (e.noticed || 0) - dt * 0.7); e.search = (e.search || 0) + dt; }
-      else { e.noticed = (e.noticed || 0) + dt; if (e.noticed >= 1.0) { exitHide(true); caughtByEntity("hide"); return; } }
-      if (e.search >= 7) { for (let i = 0; i < 6; i++) setTimeout(() => playFootstep(true), 300 + i * 650); maria("hide", "It walked right past me."); e.search = 0; e.noticed = 0; e.mode = "gone"; e.timer = 14; entityGroup.visible = false; setFear(0); return; }
+      e.search = (e.search || 0) + dt;
+      if (state.hiding.held) e.noticed = Math.max(0, (e.noticed || 0) - dt * 0.7);
+      else { e.noticed = (e.noticed || 0) + dt; if (e.noticed >= 1.5) { exitHide(true); caughtByEntity("hide"); return; } }
+      if (e.search >= 4) {
+        awareness.ignoreLocker = { x: known.x, z: known.z, t: 8 };
+        forgetHunterGoal(e); e.search = 0; e.noticed = 0;
+        maria("hide", "It walked right past me.");
+      }
     }
   } else if (nd < ENTITY_CATCH_DIST && !inBeam && !(e.react > 0.4) && hasLineOfSight(p.x, p.z, e.x, e.z)) {
     caughtByEntity();
@@ -8915,6 +9130,14 @@ function updateBars(dt) {
 }
 function enterHide(h) {
   ensureBars();
+  const hunter = state.entity;
+  if (hunter && hunter.mode === "active" && hunterCanSee(hunter, yawObject.position.x, yawObject.position.z) && hasLineOfSight(hunter.x, hunter.z, h.x, h.y)) {
+    const a = hunter.awareness || resetHunterPerception(hunter);
+    if (!a.knownLocker || Math.hypot(a.knownLocker.x - h.x, a.knownLocker.z - h.y) > 0.25) { hunter.noticed = 0; hunter.search = 0; }
+    a.knownLocker = { x: h.x, z: h.y }; a.ignoreLocker = null;
+    rememberHunterGoal(hunter, h.x, h.y, "locker"); hunter.chase = 0;
+  }
+  emitHunterNoise(h.x, h.y, 3, "locker");
   state.hiding = { fx: h.x, fz: h.y, yaw: h.yaw, breath: 1, held: false, locked: false, light: state.flashlightOn };
   state.flashlightOn = false;
   yawObject.position.set(h.lx, yawObject.position.y, h.ly);
@@ -8923,7 +9146,6 @@ function enterHide(h) {
   moveVX = moveVZ = 0;
   hideEl.style.display = "block";
   playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200, noLayers: true });
-  const e = state.entity; if (e) { e.noticed = 0; e.search = 0; }
 }
 function exitHide(silent) {
   const hd = state.hiding;
@@ -9020,7 +9242,7 @@ function updateHiding(dt) {
   hd.held = want;
   if (want) hd.breath = Math.max(0, hd.breath - dt * 0.2);
   else hd.breath = Math.min(1, hd.breath + dt * 0.3);
-  if (hd.breath <= 0.02 && !hd.locked) { hd.locked = true; joltCamera(0.6); playVoice("gasp", 0.9, 1); loudT = Math.max(loudT, 0.6); } // forced to gasp
+  if (hd.breath <= 0.02 && !hd.locked) { hd.locked = true; joltCamera(0.6); playVoice("gasp", 0.9, 1); loudT = Math.max(loudT, 0.6); emitHunterNoise(hd.fx, hd.fz, 5, "gasp"); } // forced to gasp
   if (hd.locked && hd.breath > 0.4) hd.locked = false;
   hd.sndT = (hd.sndT === undefined ? 1.2 : hd.sndT) - dt;
   if (hd.sndT <= 0 && !hd.held) { // your own slow breathing, quickening as you recover from holding it
