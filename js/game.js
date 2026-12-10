@@ -2348,6 +2348,67 @@ function addDoorFrame(door) {
   worldGroup.add(sill);
 }
 
+// Shared, static contact shading for a few fixed furniture footprints only.
+// This is a soft floor decal, not an extra light or screen-space AO pass.
+let contactShadowResources = null;
+function getContactShadowResources() {
+  if (contactShadowResources) return contactShadowResources;
+  const size = 128, pixels = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const nx = Math.abs((x + 0.5) / size * 2 - 1);
+    const ny = Math.abs((y + 0.5) / size * 2 - 1);
+    const qx = Math.max(0, nx - 0.66), qy = Math.max(0, ny - 0.66);
+    const t = Math.min(1, Math.hypot(qx, qy) / 0.34);
+    const value = Math.round(255 * (1 - t * t * (3 - 2 * t)));
+    const i = (y * size + x) * 4;
+    pixels[i] = pixels[i + 1] = pixels[i + 2] = value;
+    pixels[i + 3] = 255;
+  }
+  const alpha = new THREE.DataTexture(pixels, size, size);
+  alpha.name = "furniture-contact-alpha";
+  alpha.colorSpace = THREE.NoColorSpace;
+  alpha.minFilter = alpha.magFilter = THREE.LinearFilter;
+  alpha.generateMipmaps = false;
+  alpha.needsUpdate = true;
+  const material = (opacity) => new THREE.MeshBasicMaterial({
+    color: 0x000000, alphaMap: alpha, opacity, transparent: true,
+    depthTest: true, depthWrite: false, fog: true, toneMapped: false,
+  });
+  contactShadowResources = {
+    geometry: new THREE.PlaneGeometry(1, 1),
+    materials: { desk: material(0.14), chair: material(0.08), furniture: material(0.10) },
+  };
+  return contactShadowResources;
+}
+function addContactShadows() {
+  if (levelOf(yawObject.position.x) !== 0) return;
+  const resources = getContactShadowResources();
+  const group = new THREE.Group();
+  group.name = "furniture-contact-shadows";
+  const add = (name, x, z, width, depth, kind) => {
+    const shadow = new THREE.Mesh(resources.geometry, resources.materials[kind]);
+    shadow.name = "contact-shadow:" + name;
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.scale.set(width, depth, 1);
+    shadow.position.set(x, 0.009, z); // just above tile/wood; below existing rugs
+    shadow.userData.contactShadow = true;
+    shadow.userData.noShadow = true;
+    shadow.raycast = function () {}; // never affect beam measurements or picking
+    group.add(shadow);
+  };
+  // Bounds stay inside the lobby floor (z >= 10), away from the hall door.
+  add("reception-desk", 3.0, 10.87, 0.90, 1.72, "desk");
+  add("reception-chair", 2.15, 11.0, 0.66, 0.66, "chair");
+  const apt = APT_DEFS.find((a) => a.id === "apt2");
+  if (apt) {
+    add("apt2-bed", apt.ox + 0.55, 1.5, 1.08, 2.04, "furniture");
+    add("apt2-nightstand", apt.ox + 1.25, 0.35, 0.60, 0.60, "furniture");
+    add("apt2-dresser", apt.ox + 1.95, 0.30, 0.90, 0.54, "furniture");
+  }
+  // A group keeps shared geometry/materials alive through disposeWorld().
+  worldGroup.add(group);
+}
+
 function disposeWorld() {
   worldGroup.children.slice().forEach((obj) => {
     worldGroup.remove(obj);
@@ -2613,6 +2674,7 @@ function buildWorld() {
     }
     else addMarkerSprite(it.x, it.y, it.color, 0.4, it.height);
   });
+  addContactShadows();
   worldGroup.traverse((o) => {
     if (o.isMesh && !o.userData.noShadow) {
       o.castShadow = true;
