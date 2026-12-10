@@ -1174,7 +1174,30 @@ scene.add(ambientLight);
 applySettings(); // saved brightness / volume
 
 
+// A restrained reflector profile for the existing spotlight. This modulates
+// only rendered light; range, cone, intensity, battery and beam tests stay put.
+function createFlashlightProfile() {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const ctx = c.getContext("2d");
+  if (!ctx) return null; // the original plain cone is still a valid fallback
+  const profile = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  profile.addColorStop(0, "#ffffff");
+  profile.addColorStop(0.16, "#ffffff");
+  profile.addColorStop(0.48, "#f5f5f5");
+  profile.addColorStop(0.78, "#e0e0e0");
+  profile.addColorStop(1, "#d6d6d6");
+  ctx.fillStyle = profile;
+  ctx.fillRect(0, 0, 256, 256);
+  const texture = new THREE.CanvasTexture(c);
+  texture.name = "flashlight-reflector-profile";
+  texture.colorSpace = THREE.NoColorSpace; // numeric light transmission
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  return texture;
+}
 const flashlightLight = new THREE.SpotLight(0xfff0d0, 0, 18, 0.42, 0.55, 1.5); // warm, soft-edged cone that falls off with distance
+flashlightLight.map = createFlashlightProfile();
 flashlightLight.castShadow = true;
 flashlightLight.shadow.mapSize.set(1024, 1024);
 flashlightLight.shadow.camera.near = 0.1;
@@ -3766,7 +3789,8 @@ function initPost() {
       "varying vec2 vUv; uniform sampler2D tScene, tBloom, tShaft, tDirt; uniform float uShaft, uBloom, uFear, uTime;",
       "void main(){",
       "  vec2 uv = vUv + vec2(sin(vUv.y * 38.0 + uTime * 7.0), cos(vUv.x * 31.0 + uTime * 6.0)) * 0.0022 * uFear;",
-      "  vec2 off = (vUv - 0.5) * (0.0035 + uFear * 0.014);",
+      // Reduce calm-state color fringing; keep the original full-fear offset.
+      "  vec2 off = (vUv - 0.5) * mix(0.0015, 0.0175, uFear);",
       "  vec3 col = vec3(texture2D(tScene, uv + off).r, texture2D(tScene, uv).g, texture2D(tScene, uv - off).b);",
       "  vec3 bl = texture2D(tBloom, vUv).rgb;",
       "  float dirtV = texture2D(tDirt, vUv).r;",
@@ -3776,7 +3800,8 @@ function initPost() {
       "  col = mix(col, vec3(lum), 0.12 + uFear * 0.25);",
       "  col *= mix(vec3(0.86, 1.0, 1.1), vec3(1.1, 1.0, 0.86), smoothstep(0.02, 0.55, lum));",
       "  col = (col - 0.18) * 1.12 + 0.18;",
-      "  col *= mix(0.5 - uFear * 0.22, 1.0, smoothstep(1.0, 0.28, length(vUv - 0.5) * 1.35));",
+      // smoothstep requires ascending bounds; invert its result for the vignette.
+      "  col *= mix(0.5 - uFear * 0.22, 1.0, 1.0 - smoothstep(0.28, 1.0, length(vUv - 0.5) * 1.35));",
       "  gl_FragColor = vec4(col, 1.0);",
       "#include <tonemapping_fragment>",
       "#include <colorspace_fragment>",
@@ -4229,12 +4254,78 @@ function makeWallTexture(style, seed) {
   }
   return c;
 }
+// Surface detail is separate from painted color: wallpaper ink, stains and
+// checker colors should not behave like deep grooves under the flashlight.
+function configureSurfaceTexture(texture) {
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.generateMipmaps = true;
+  texture.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+  return texture;
+}
+function makeSurfaceDetails(kind, width, height, seed) {
+  const wall = kind.startsWith("wall:");
+  const fabric = kind === "carpet" || kind === "runner";
+  const panel = wall && kind !== "wall:apt2";
+  // Local seeded noise makes the surface pixels repeatable across builds.
+  const random = seededRng(seed);
+  const makeCanvas = () => {
+    const c = document.createElement("canvas");
+    c.width = width; c.height = height;
+    return c;
+  };
+  const heightCanvas = makeCanvas(), roughCanvas = makeCanvas();
+  const hx = heightCanvas.getContext("2d"), rx = roughCanvas.getContext("2d");
+  const heights = hx.createImageData(width, height);
+  const roughness = rx.createImageData(width, height);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const noise = random() - 0.5;
+    let h = 160 + noise * 6, rough = 228 + noise * 8;
+    if (wall) {
+      // Match the existing wainscot, rail and baseboard in makeWallTexture.
+      // Painted stripes, flowers, peeling artwork and stains stay in color only.
+      if (panel && y >= 252) {
+        rough = 216 + noise * 8;
+        const inPanel = x >= 10 && x < width - 10 && y >= 266 && y < 356;
+        if (inPanel) h -= 16;
+      }
+      if (panel && y >= 248 && y < 254) h += 24;
+      if (y >= height - 14) { h += 20; rough = 218 + noise * 8; }
+    } else if (kind === "tile") {
+      // All checker tiles are equally high, regardless of their paint color.
+      const grout = x % 64 < 1 || x % 64 >= 63 || y % 64 < 1 || y % 64 >= 63;
+      h = (grout ? 104 : 168) + noise * 4;
+      rough = (grout ? 244 : 184) + noise * 8;
+    } else if (fabric) {
+      h = 156 + (((x + y) % 2) ? 6 : -6) + noise * 10;
+      rough = 242 + noise * 8;
+    } else {
+      // Shallow lengthwise grain and the seven board rows in makeFloorTexture.
+      const joint = y % (height / 7) < 2;
+      h = (joint ? 120 : 164) + Math.sin(y * 2.1 + Math.sin(x * 0.06)) * 4 + noise * 4;
+      rough = (joint ? 236 : 196) + noise * 10;
+    }
+    const i = (y * width + x) * 4;
+    heights.data[i] = heights.data[i + 1] = heights.data[i + 2] = h;
+    roughness.data[i] = roughness.data[i + 1] = roughness.data[i + 2] = rough;
+    heights.data[i + 3] = roughness.data[i + 3] = 255;
+  }
+  hx.putImageData(heights, 0, 0); rx.putImageData(roughness, 0, 0);
+  const dataTexture = (c) => {
+    const texture = configureSurfaceTexture(new THREE.CanvasTexture(c));
+    texture.colorSpace = THREE.NoColorSpace; // numeric height/roughness, not color
+    return texture;
+  };
+  return { bumpMap: dataTexture(heightCanvas), roughnessMap: dataTexture(roughCanvas) };
+}
 let wallMatCache = null;
 function getWallMats() {
   if (wallMatCache) return wallMatCache;
   const mk = (style, seed) => {
-    const t = new THREE.CanvasTexture(makeWallTexture(style, seed));
-    return new THREE.MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 1.6, roughness: 0.92 });
+    const color = makeWallTexture(style, seed);
+    const t = configureSurfaceTexture(new THREE.CanvasTexture(color));
+    const detail = makeSurfaceDetails("wall:" + style, color.width, color.height, seed);
+    return new THREE.MeshStandardMaterial({ map: t, ...detail, bumpScale: 0.02, roughness: 1 });
   };
   wallMatCache = { f2a: mk("apt2", 71), f2b: mk("apt3", 73), f2c: mk("hall", 75), f2d: mk("john", 77), hall: mk("hall", 11), lobby: mk("lobby", 23), apt2: mk("apt2", 37), apt3: mk("apt3", 41), john: mk("john", 53), staff: mk("staff", 61) };
   return wallMatCache;
@@ -4325,14 +4416,23 @@ function makeFloorTexture(kind, seed) {
 const floorTexCache = {};
 function floorPatch(kind, x0, z0, w, d, tile, y) {
   if (!floorTexCache[kind]) {
-    const t = new THREE.CanvasTexture(makeFloorTexture(kind, kind.length * 13));
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    floorTexCache[kind] = t;
+    const seed = kind.length * 13;
+    const color = makeFloorTexture(kind, seed);
+    const t = configureSurfaceTexture(new THREE.CanvasTexture(color));
+    const detail = makeSurfaceDetails(kind, color.width, color.height, seed);
+    floorTexCache[kind] = { map: t, ...detail };
+    Object.values(floorTexCache[kind]).forEach((texture) => {
+      texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    });
   }
-  const t = floorTexCache[kind].clone();
-  t.repeat.set(w / tile, d / tile);
-  t.needsUpdate = true;
-  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: t, bumpMap: t, bumpScale: 1.2, roughness: 0.78 }));
+  const maps = {};
+  Object.entries(floorTexCache[kind]).forEach(([name, texture]) => {
+    maps[name] = texture.clone();
+    maps[name].repeat.set(w / tile, d / tile);
+    maps[name].needsUpdate = true;
+  });
+  const bumpScale = kind === "tile" ? 0.012 : kind === "carpet" || kind === "runner" ? 0.004 : 0.008;
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ ...maps, bumpScale, roughness: 1 }));
   m.rotation.x = -Math.PI / 2;
   m.position.set(x0 + w / 2, y || 0.004, z0 + d / 2);
   worldGroup.add(m);
