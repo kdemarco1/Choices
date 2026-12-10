@@ -189,6 +189,7 @@ function groundLit() {
 }
 
 function currentLightRange() {
+  if (levelOf(yawObject.position.x) === 2 && yawObject.position.z < 13 && !hasFlashlightOn()) return 5.2;
   if (hasFlashlightOn() || groundLit()) return LIT_RANGE;
   if (inApt2(yawObject.position.x, yawObject.position.z)) return 4.6; // moonlight through the window
   // the flickering STAFF sign lights the lobby just enough to see the desk and the way to it
@@ -2548,7 +2549,7 @@ function buildWorld() {
       const street = row >= doorRow;
       // the facade row shows the street texture outside and plain lobby wall inside
       const faces = row === doorRow ? [facadeMat, facadeMat, facadeMat, facadeMat, facadeMat, lobbyWallMat] : facadeMat;
-      const mesh = new THREE.Mesh(street ? facadeGeo : wallGeo, street ? faces : col >= 21 && col < 46 ? wallMatsFor(col, row) : col >= 21 ? interiorMat : wallMatsFor(col, row));
+      const mesh = new THREE.Mesh(street ? facadeGeo : wallGeo, street ? faces : wallMatsFor(col, row));
       mesh.position.set(col + 0.5, (street ? FACADE_H : WALL_HEIGHT) / 2, row + 0.5);
       worldGroup.add(mesh);
     }
@@ -2715,7 +2716,7 @@ function buildWorld() {
   ITEMS.filter((it) => !state.inventory[it.id] && !it.hidden).forEach((it) => {
     if (it.id === "flashlight") addFlashlightModel(it.x, 0.78, it.y);
     else if (it.id === "johnKey") addKeyModel(it.x, 0.775, it.y);
-    else if (it.id === "apt2Key") addKeyModel(it.x, it.h + 0.005, it.y);
+    else if (it.id === "apt2Key" || it.id === "elevKey") addKeyModel(it.x, it.h + 0.005, it.y);
     else if (it.id === "axe") addAxeModel(it.x, 0.07, it.y);
     else if (/^handle\d$/.test(it.id)) {
       const hb = addBox(0.3, 0.035, 0.035, it.x, 0.03, it.y, 0x6a6a70); hb.rotation.y = it.x * 3.1;
@@ -4485,6 +4486,7 @@ function aptStyleOfCol(col) {
 }
 // materials for the six faces of one wall block (+x, -x, +y, -y, +z south, -z north)
 function baseWallMatsFor(col, row) {
+  if (col >= 46 && col <= 69 && row >= 0 && row <= 12) return getBasementArt().walls[(col * 17 + row * 31) % 3];
   const W = getWallMats();
   if (col >= 21 && col < 46) {
     // second floor: each room has its own wall colour; the corridor is plain
@@ -5352,8 +5354,7 @@ function addLevels() {
   // basement (cols 46-69): boiler room, storage room, corridor blocked by rubble
   addBox(1.4, 0.8, 0.6, 50.5, 0.4, 1.5, 0x3a2a1c); // workbench
   addSolid(50.5, 1.5, 1.4, 0.6);
-  addBox(1.2, 1.7, 1.2, 53.5, 0.85, 5.1, 0x2d2d2a); // boiler
-  addBox(0.3, 1.0, 0.3, 53.5, 2.2, 5.1, 0x242422);
+  // The detailed boiler is drawn by the basement chapter; its original footprint stays solid.
   addSolid(53.5, 5.1, 1.2, 1.2);
   addBox(0.8, 0.5, 0.5, 50.5, 0.25, 9.4, 0x3a2a1c); // crate with the batteries on it
   addSolid(50.5, 9.4, 0.8, 0.5);
@@ -5387,7 +5388,7 @@ function addLevels() {
   if (yawObject.position.x >= 46 && yawObject.position.z > 13.5) addFinale();
   // faint bulbs so each level isn't a void (only built for the level you're on)
   const px = yawObject.position.x;
-  const bulbs = px >= 46 ? [[50.5, 2.5, 3.0], [50.5, 2.5, 9.5], [57, 2.5, 3.5]] : px >= 21 ? [[25, 2.5, 6.5], [31, 2.5, 6.5], [37, 2.5, 6.5], [43, 2.5, 6.5]] : [];
+  const bulbs = px >= 46 ? (yawObject.position.z >= 13 ? [[50.5, 2.5, 3.0], [50.5, 2.5, 9.5], [57, 2.5, 3.5]] : []) : px >= 21 ? [[25, 2.5, 6.5], [31, 2.5, 6.5], [37, 2.5, 6.5], [43, 2.5, 6.5]] : [];
   bulbs.forEach(([x, y, z]) => {
     const l = new THREE.PointLight(0x8fa0b8, 0.3, 7, 2);
     l.position.set(x, y, z);
@@ -5784,62 +5785,158 @@ function addStairs() {
   }
 }
 
-// The basement: pipes, chains, a glowing boiler, stains and a cage, so it feels lived-in and wrong.
-function addBasementDecor() {
-  // the main breaker panel on the cellar's north wall
-  addBox(0.6, 0.75, 0.12, 53.2, 1.55, 1.06, 0x4a4d4f);
-  addBox(0.5, 0.65, 0.02, 53.2, 1.55, 1.13, 0x3a3d3f);
-  addBox(0.05, 0.22, 0.05, 53.2, 1.7, 1.17, state.flags.powerOn ? 0x3aa14a : 0xaa2222);
-  if (!state.flags.powerOn) {
-    const rl = new THREE.PointLight(0xff3322, 0.7, 3.5, 2);
-    rl.position.set(53.2, 1.7, 1.5);
-    worldGroup.add(rl);
+// The basement chapter shares its generated surfaces, signage and prop resources across rebuilds.
+let basementArt = null;
+function drawBasementRouteBoard(canvas) {
+  canvas.width = 512; canvas.height = 640;
+  const ctx = canvas.getContext("2d"); ctx.fillStyle = "#cec4a4"; ctx.fillRect(0, 0, 512, 640);
+  ctx.strokeStyle = "#504b3b"; ctx.lineWidth = 4; ctx.strokeRect(12, 12, 488, 616);
+  ctx.fillStyle = "#292f2a"; ctx.textAlign = "center"; ctx.font = 'bold 28px "Courier New", monospace';
+  ctx.fillText("BASEMENT / SERVICE ROUTE", 256, 51);
+  ctx.font = 'bold 19px "Courier New", monospace'; ctx.fillText("MAIN POWER FIRST. TAKE A LIGHT.", 256, 85);
+  const scale = 18, ox = 40, oy = 108;
+  for (let r = 0; r < 13; r++) for (let c = 46; c < 70; c++) {
+    ctx.fillStyle = MAP[r][c] === 0 ? "#e1d9bf" : "#787969";
+    ctx.fillRect(ox + (c - 46) * scale, oy + r * scale, scale - 1, scale - 1);
   }
-  const rust = 0x4a2e1c;
-  [2.0, 9.0].forEach((z) => addBox(8.2, 0.12, 0.12, 50.8, 2.75, z, 0x2a2624)); // ceiling pipes
-  addBox(0.12, 0.12, 8.5, 53.9, 2.6, 6.5, 0x2a2624);
-  addBox(0.25, 0.25, 0.25, 51.5, 2.75, 2.0, rust); // pipe joints
-  addBox(0.25, 0.25, 0.25, 54.0, 2.6, 5.0, rust);
-  // chains hanging from hooks, swaying
-  [[52.2, 2.6], [48.6, 9.6], [51.4, 6.2]].forEach(([x, z], i) => {
-    const grp = new THREE.Group();
-    grp.position.set(x, 2.9, z);
-    for (let k = 0; k < 7; k++) {
-      const link = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.09, 0.04), new THREE.MeshStandardMaterial({ color: 0x55534f, metalness: 0.6, roughness: 0.5 }));
-      link.position.y = -k * 0.1;
-      grp.add(link);
+  const mark = (x, z, text, color) => {
+    const px = ox + (x - 46) * scale, py = oy + z * scale;
+    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(px, py, 11, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#fff8dd"; ctx.font = 'bold 18px "Courier New", monospace'; ctx.fillText(text, px, py + 6);
+  };
+  mark(49.3, 5.3, "E", "#3c6952"); mark(53.2, 1.9, "P", "#705146");
+  BASEMENT_ROUTE.steps.forEach(step => mark(step.c + 0.5, step.r + 0.5, String(step.number), "#" + step.color.toString(16).padStart(6, "0")));
+  mark(67.5, 3.5, "A", "#76593c");
+  ctx.fillStyle = "#292f2a"; ctx.textAlign = "left"; ctx.font = 'bold 19px "Courier New", monospace';
+  ["P  MAIN POWER / intake workbench", "   Find 3 removable handles:", "   ground hall + two upstairs rooms", "1  PUMPS        / blue line", "2  HEAT RETURN  / red line", "3  PURGE        / yellow line", "A  ARCHIVE      / John's B key", "E  EXIT         / stairs to lobby"].forEach((line, i) => ctx.fillText(line, 34, 382 + i * 27));
+  ctx.font = '16px "Courier New", monospace'; ctx.fillText("Return loop: HEAT > STORES > INTAKE", 34, 613);
+  return canvas;
+}
+function getBasementArt() {
+  if (basementArt) return basementArt;
+  const surface = (seed, floor) => {
+    const size = floor ? 512 : 256, random = seededRng(seed), canvases = Array.from({ length: 3 }, () => {
+      const cv = document.createElement("canvas"); cv.width = cv.height = size; return cv;
+    });
+    const contexts = canvases.map(cv => cv.getContext("2d")), pixels = contexts.map(c => c.createImageData(size, size));
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      const i = (y * size + x) * 4, grain = (random() - 0.5) * 18;
+      const wet = floor ? Math.max(0, Math.sin(x / 61) * Math.sin(y / 79) - 0.25) : Math.pow(y / size, 4) * 0.7;
+      const joint = floor ? (x % 256 < 2 || y % 256 < 2 ? 12 : 0) : (y % 85 < 2 ? 7 : 0);
+      const value = (floor ? 78 : 109) + grain - wet * 36 - joint;
+      pixels[0].data.set([value * 0.93, value, value * 0.97, 255], i);
+      const height = 125 + grain * 0.8 - joint;
+      pixels[1].data.set([height, height, height, 255], i);
+      const rough = floor ? 239 - wet * 95 : 246 - wet * 12;
+      pixels[2].data.set([rough, rough, rough, 255], i);
     }
-    const hook = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.05, 0.05), new THREE.MeshStandardMaterial({ color: 0x55534f, metalness: 0.6 }));
-    hook.position.y = -0.72;
-    grp.add(hook);
-    worldGroup.add(grp);
-    swayers.push({ grp, phase: i * 2.1 });
+    const textures = contexts.map((ctx, i) => { ctx.putImageData(pixels[i], 0, 0); const t = configureSurfaceTexture(new THREE.CanvasTexture(canvases[i])); t.colorSpace = i ? THREE.NoColorSpace : THREE.SRGBColorSpace; if (floor) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; });
+    return { map: textures[0], bumpMap: textures[1], roughnessMap: textures[2], bumpScale: floor ? 0.009 : 0.018, roughness: 1 };
+  };
+  const material = color => new THREE.MeshStandardMaterial({ color, roughness: 0.85, metalness: 0.15 });
+  const walls = [919, 1927, 3931].map(seed => new THREE.MeshStandardMaterial(surface(seed, false)));
+  const floor = new THREE.MeshStandardMaterial({ ...surface(1277, true), vertexColors: true });
+  const positions = [], normals = [], uv = [], colors = [];
+  for (let r = 1; r <= 11; r++) for (let c = 47; c <= 68; c++) if (MAP[r][c] === 0) {
+    for (const [dx, dz] of [[0, 0], [1, 1], [1, 0], [0, 0], [0, 1], [1, 1]]) {
+      positions.push(c + dx, 0.012, r + dz); normals.push(0, 1, 0); uv.push((c + dx) / 4, (r + dz) / 4);
+      const tint = c >= 66 ? [0.95, 0.85, 0.73] : r >= 8 && c >= 57 ? [1, 0.89, 0.8] : c >= 56 && c <= 60 && r <= 4 ? [0.8, 0.92, 1] : [0.9, 0.96, 0.93]; colors.push(...tint);
+    }
+  }
+  const floorGeometry = new THREE.BufferGeometry();
+  floorGeometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3)); floorGeometry.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  floorGeometry.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2)); floorGeometry.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  const board = document.createElement("canvas"); drawBasementRouteBoard(board);
+  basementArt = { walls, floor, floorGeometry, box: new THREE.BoxGeometry(1, 1, 1), plane: new THREE.PlaneGeometry(1, 1), cylinder: new THREE.CylinderGeometry(1, 1, 1, 16), ring: new THREE.TorusGeometry(1, 0.12, 6, 20), metal: material(0x3c4541), rust: material(0x6b4c36), dark: material(0x202927), trim: material(0x343c38), wood: material(0x44392b), blue: material(0x648dba), red: material(0xbd7043), yellow: material(0xc7ae62), exit: material(0x779880), brass: material(0xa29464), lamp: new THREE.MeshStandardMaterial({ color: 0xe1dcc1, emissive: 0x81785b, emissiveIntensity: 0.8, roughness: 0.8 }), signs: {}, board: new THREE.MeshStandardMaterial({ map: configureSurfaceTexture(new THREE.CanvasTexture(board)), roughness: 1 }) };
+  return basementArt;
+}
+function basementSign(key, title, subtitle, color) {
+  const art = getBasementArt();
+  if (!art.signs[key]) {
+    const cv = document.createElement("canvas"); cv.width = 512; cv.height = 192;
+    const c = cv.getContext("2d"); c.fillStyle = "#202b28"; c.fillRect(0, 0, 512, 192);
+    c.strokeStyle = color || "#b7bfab"; c.lineWidth = 9; c.strokeRect(7, 7, 498, 178);
+    c.fillStyle = "#e1ddc5"; c.textAlign = "center"; c.font = 'bold 39px "Courier New", monospace'; c.fillText(title, 256, 81, 476);
+    c.font = '23px "Courier New", monospace'; c.fillText(subtitle, 256, 135, 472);
+    art.signs[key] = new THREE.MeshStandardMaterial({ map: configureSurfaceTexture(new THREE.CanvasTexture(cv)), roughness: 1, emissive: 0x020403 });
+  }
+  return art.signs[key];
+}
+function addBasementChapter() {
+  const art = getBasementArt(), group = new THREE.Group(); worldGroup.add(group);
+  const mesh = (geometry, material, x, y, z, sx, sy, sz) => {
+    const m = new THREE.Mesh(geometry, material); m.position.set(x, y, z); m.scale.set(sx, sy, sz); group.add(m); return m;
+  };
+  const box = (x, y, z, w, h, d, material) => mesh(art.box, material, x, y, z, w, h, d);
+  const sign = (key, title, subtitle, color, x, y, z, rotation, w = 1.2) => {
+    const m = mesh(art.plane, basementSign(key, title, subtitle, color), x, y, z, w, w * 0.375, 1); m.rotation.y = rotation; m.userData.noShadow = true; return m;
+  };
+  const floor = mesh(art.floorGeometry, art.floor, 0, 0, 0, 1, 1, 1); floor.userData.noShadow = true; floor.receiveShadow = true;
+  // Exposed concrete plinths and service rails follow walls, leaving every passage clear.
+  for (let r = 1; r < 12; r++) for (let c = 47; c < 69; c++) if (MAP[r][c] === 0) {
+    if (MAP[r - 1][c] === 1) box(c + 0.5, 0.15, r + 0.015, 1, 0.3, 0.03, art.trim);
+    if (MAP[r + 1][c] === 1) box(c + 0.5, 0.15, r + 0.985, 1, 0.3, 0.03, art.trim);
+    if (MAP[r][c - 1] === 1) box(c + 0.015, 0.15, r + 0.5, 0.03, 0.3, 1, art.trim);
+    if (MAP[r][c + 1] === 1) box(c + 0.985, 0.15, r + 0.5, 0.03, 0.3, 1, art.trim);
+  }
+  const stripe = (x0, z0, x1, z1, material) => {
+    const m = box((x0 + x1) / 2, 0.02, (z0 + z1) / 2, Math.abs(x1 - x0) || 0.065, 0.008, Math.abs(z1 - z0) || 0.065, material); m.userData.noShadow = true;
+  };
+  stripe(54.4, 6.65, 64.35, 6.65, art.exit); stripe(58.15, 2.65, 58.15, 6.6, art.blue);
+  stripe(57.35, 6.6, 57.35, 11.45, art.red); stripe(57.35, 11.45, 60.5, 11.45, art.red);
+  stripe(64.15, 2.5, 64.15, 6.6, art.yellow); stripe(64.2, 3.5, 68.1, 3.5, art.yellow);
+  stripe(50.35, 5.5, 50.35, 8.55, art.exit); stripe(50.35, 8.55, 57.3, 8.55, art.exit);
+  const pipe = (x, y, z, length, material, axis = "x", radius = 0.065) => {
+    const m = mesh(art.cylinder, material, x, y, z, radius, length, radius); if (axis === "x") m.rotation.z = Math.PI / 2; else if (axis === "z") m.rotation.x = Math.PI / 2; return m;
+  };
+  [art.blue, art.red, art.yellow].forEach((m, i) => pipe(59.4, 2.65 + i * 0.085, 5.3, 10.5, m));
+  pipe(58.25, 2.62, 3.9, 3.0, art.blue, "z"); pipe(57.7, 2.62, 9.2, 5.5, art.red, "z"); pipe(64.3, 2.62, 3.5, 4, art.yellow, "z");
+  [55.0, 59.5, 63.5].forEach(x => { box(x, 2.87, 5.6, 0.08, 0.26, 0.9, art.metal); box(x, 2.73, 5.6, 0.08, 0.06, 0.9, art.rust); });
+  const boiler = mesh(art.cylinder, art.rust, 53.5, 0.9, 5.1, 0.56, 1.7, 0.56);
+  pipe(53.5, 2.25, 5.1, 1.0, art.dark, "y", 0.15);
+  [0.27, 0.9, 1.53].forEach(y => { const ring = mesh(art.ring, art.metal, 53.5, y, 5.1, 0.57, 0.57, 0.57); ring.rotation.x = Math.PI / 2; });
+  box(53.5, 0.65, 5.67, 0.48, 0.35, 0.04, art.dark);
+  for (let i = 0; i < 5; i++) box(53.32 + i * 0.09, 0.65, 5.7, 0.025, 0.3, 0.02, art.brass);
+  [56.7, 60.2].forEach(x => {
+    mesh(art.cylinder, art.metal, x, 0.7, 2.85, 0.26, 1.25, 0.26); const ring = mesh(art.ring, art.blue, x, 1.15, 3.12, 0.19, 0.19, 0.19); ring.rotation.z = Math.PI / 4;
+    pipe(x, 1.65, 2.85, 1.0, art.blue, "y", 0.08); addSolid(x, 2.85, 0.65, 0.65);
   });
-  // dried stains on the floor, a smeared trail towards the dark
-  [[49.8, 3.6, 0.9, 0.5], [50.9, 4.4, 0.6, 0.35], [50.4, 6.9, 0.5, 0.9], [52.0, 10.0, 1.0, 0.7]].forEach(([x, z, w, d], i) => {
-    const s = addBox(w, 0.012, d, x, 0.008, z, 0x330808);
-    s.rotation.y = i * 0.9;
-  });
-  // a rusted cage and shelving, both solid
-  addBox(0.05, 1.5, 1.2, 47.3, 0.75, 10.5, rust);
-  addBox(1.0, 0.05, 1.2, 47.8, 1.5, 10.5, rust);
-  [10.0, 10.5, 11.0].forEach((z) => addBox(0.04, 1.5, 0.04, 48.3, 0.75, z, rust));
-  addSolid(47.8, 10.5, 1.0, 1.2);
-  addBox(0.5, 1.7, 1.4, 54.6, 0.85, 10.6, 0x2a2018);
-  [0.5, 1.0, 1.5].forEach((h) => addBox(0.45, 0.04, 1.4, 54.6, h, 10.6, 0x3a2c1e));
-  [[0.65, 10.2], [1.15, 10.7], [0.65, 11.0]].forEach(([h, z]) => addBox(0.18, 0.25, 0.18, 54.6, h + 0.1, z, 0x6a7a5a)); // jars
-  addSolid(54.6, 10.6, 0.5, 1.4);
-  // the boiler still glows, as if it were burning
-  const fire = new THREE.PointLight(0xff6a1a, 1.4, 6, 2);
-  fire.position.set(53.5, 1.0, 5.9);
-  worldGroup.add(fire);
-  flickerLights.push({ light: fire, base: 1.4, phase: 3 });
-  addBox(0.5, 0.35, 0.05, 53.5, 0.6, 5.72, 0xff7a20); // the grate
-  // a red emergency bulb over the stair
-  const red = new THREE.PointLight(0xff1a0a, 0.7, 5, 2);
-  red.position.set(48.0, 2.6, 4.6);
-  worldGroup.add(red);
-  flickerLights.push({ light: red, base: 0.7, phase: 7 });
+  [62.1, 63.1].forEach(x => { mesh(art.cylinder, art.rust, x, 0.68, 10.25, 0.3, 1.3, 0.3); pipe(x, 1.85, 10.25, 1.0, art.red, "y", 0.09); addSolid(x, 10.25, 0.76, 0.76); });
+  [0.55, 1.15, 1.75].forEach(y => box(47.45, y, 9.4, 0.65, 0.06, 1.8, art.wood));
+  [8.55, 10.25].forEach(z => box(47.45, 0.9, z, 0.65, 1.8, 0.06, art.rust)); addSolid(47.45, 9.4, 0.8, 1.8);
+  box(64.91, 1.95, 1.35, 0.16, 0.9, 0.78, art.metal);
+  for (let i = 0; i < 5; i++) box(64.8, 1.65 + i * 0.14, 1.35, 0.03, 0.04, 0.65, art.dark);
+  // Original breaker interaction stays beside the entrance, with a readable dedicated landmark.
+  box(53.2, 1.55, 1.08, 0.6, 0.75, 0.12, art.metal); box(53.2, 1.55, 1.15, 0.5, 0.65, 0.02, art.dark);
+  box(53.2, 1.7, 1.18, 0.05, 0.22, 0.05, state.flags.powerOn ? art.exit : art.red);
+  sign("power", "MAIN POWER", "START HERE / INTAKE", "#b59a73", 53.2, 2.25, 1.025, 0, 1.5);
+  const board = mesh(art.plane, art.board, 49.25, 1.65, 1.025, 1.1, 1.375, 1); board.userData.noShadow = true;
+  BASEMENT_ROUTE.steps.forEach(step => { const p = wallSpot(step.c, step.r, step.side, 0.025); sign("station" + step.number, step.number + " " + step.name, "FIT HANDLE / THEN PULL", "#" + step.color.toString(16), p.x, 2.13, p.z, p.ry, 1.1); });
+  sign("pumps", "1 PUMPS", "BLUE LINE / NORTH", "#648dba", 56.5, 2.15, 5.025, 0);
+  sign("heat", "2 HEAT RETURN", "RED LINE / STORES LOOP", "#bd7043", 60.0, 2.15, 6.975, Math.PI, 1.65);
+  sign("purge", "3 PURGE", "YELLOW LINE / ARCHIVE", "#c7ae62", 63.0, 2.15, 5.025, 0, 1.3);
+  sign("archive", "ARCHIVE", "SERVICE ORDER: 1 > 2 > 3", "#c7ae62", 65.4, 2.35, 3.5, -Math.PI / 2, 1.0);
+  sign("exitSpine", "< EXIT / STAIRS", "INTAKE VIA SERVICE WALK", "#86a18b", 61.7, 1.9, 5.025, 0, 1.65);
+  sign("exitStore", "EXIT / INTAKE", "NORTH VIA STORES", "#86a18b", 49.5, 2.1, 11.975, Math.PI, 1.5);
+  sign("exitStair", "EXIT / STAIRS", "BACK TO LOBBY", "#86a18b", 48.0, 2.6, 5.95, Math.PI, 1.1);
+  // The final recording and key share a work surface, so the revelation precedes the return trip.
+  box(67.5, 0.78, 2.2, 1.25, 0.16, 0.65, art.wood); [66.98, 68.02].forEach(x => box(x, 0.36, 2.2, 0.1, 0.72, 0.5, art.dark)); addSolid(67.5, 2.2, 1.25, 0.65);
+  box(68.25, 0.32, 4.4, 0.5, 0.08, 0.5, art.wood); box(68.25, 0.68, 4.6, 0.5, 0.7, 0.08, art.wood); addSolid(68.25, 4.4, 0.6, 0.6);
+  const light = (x, z, color, intensity, range) => {
+    box(x, 2.72, z, 0.48, 0.08, 0.24, art.metal);
+    box(x, 2.67, z, 0.4, 0.015, 0.18, art.lamp);
+    const bulb = new THREE.PointLight(color, intensity, range, 2); bulb.position.set(x, 2.5, z); group.add(bulb);
+  };
+  light(51.0, 3.2, 0xb3c4b8, 3.2, 6); light(51.0, 9.2, 0x809c91, 2.0, 5);
+  light(58.5, 3.0, 0x8cb9dc, 3.6, 5); light(60.5, 9.8, 0xffb068, 4.6, 6);
+  light(63.8, 4.0, 0xc1ce91, 2.4, 5); light(67.5, 3.4, 0xe7c697, 2.8, 4);
+  group.traverse(o => { o.userData.basementChapter = true; });
+}
+
+// The basement: a connected intake, service loop and archive, with named maintenance landmarks.
+function addBasementDecor() {
+  if (yawObject.position.z >= 13) return;
+  addBasementChapter();
   addCellarMaze();
 }
 
@@ -7091,6 +7188,8 @@ function handleInteract(pre) {
       }
     } else if (h.board) {
       openPaper({ draw: drawStaffBoard });
+    } else if (h.basementRoute) {
+      openPaper({ draw: drawBasementRouteBoard });
     } else if (h.paper) {
       openPaper(h.paper);
     } else if (h.loot && isDoorSpot(spotOf(h))) {
@@ -7457,6 +7556,12 @@ function runOpening() {
 function updateStory(dt) {
   if (state.phase !== "explore" || state.transition) return;
   const lvl = levelOf(yawObject.position.x);
+  if (lvl === 2 && yawObject.position.z < 13 && state.settings.showPrompts) {
+    if (!state.flags.powerOn) hintOnce("basementIntake", "MAIN BREAKER first. Read the maintenance route beside the stairs.");
+    else if (state.flags.gateOpen) hintOnce("basementArchive", "The ARCHIVE gate is open. Find John's recording and the B key.");
+    else if ([0, 1, 2].every(i => state.inventory["handle" + i])) hintOnce("basementStations", "Follow the numbered lines: 1 PUMPS, 2 HEAT RETURN, 3 PURGE.");
+    else hintOnce("basementHandles", "Power is back. Find three handles: one in the ground hall, two upstairs.");
+  }
   if (!state.flags.arrived) state.flags.arrived = {};
   if (lvl > 0 && !state.flags.arrived[lvl]) {
     state.flags.arrived[lvl] = true;
@@ -7469,10 +7574,16 @@ function currentGoal() {
   if (!inv.flashlight) return "It's too dark to go on without a light.";
   if (!inv.staffKey) return "I need a way further into the building.";
   if (!inv.johnKey) return "John's door is locked. His key is somewhere in here.";
-  if (!f.powerOn) return "The building has no power. John kept writing about the cellar.";
-  if (!ar[1]) return "The power's back. The elevator might run now.";
-  if (!inv.elevKey) return "John's trail goes up and down. Look at what he left behind.";
-  return "The key is marked B. Find what it opens.";
+  if (!f.powerOn) return levelOf(yawObject.position.x) === 2 ? "Restore MAIN POWER beside the intake workbench. The maintenance route is by the stairs." : "The building has no power. John kept writing about the cellar.";
+  if (!inv.elevKey) {
+    const count = [0, 1, 2].filter(i => inv["handle" + i]).length;
+    if (count < 3) return "Find the service handles (" + count + "/3): one in the ground-floor hall, two in upstairs rooms. Then return to the basement.";
+    if (f.gateOpen) return "The ARCHIVE gate is open. John's recording and the B key are on the desk inside.";
+    const step = BASEMENT_ROUTE.steps[(f.leverSeq || []).length];
+    return "Basement service route: " + step.number + " " + step.name + ". " + ((f.leverFit || []).includes(step.lever) ? "Pull its fitted handle." : "Fit a handle, then pull it.");
+  }
+  if (!inv.nestNote && levelOf(yawObject.position.x) === 2 && yawObject.position.z < 13) return "John's last recording is beside the key. Then follow EXIT to the stairs and return to the lobby lift.";
+  return "Take the B key to the lobby elevator's lower stop. Follow EXIT to the stairs.";
 }
 const CLUE_LINES = [
   ["nSep2", "John left me his key, and said a thing was hidden under his bed."],
@@ -7480,7 +7591,7 @@ const CLUE_LINES = [
   ["nSep25", "In the dark it is fast. In the light it only watches."],
   ["tapeUp", "The lift opens by itself. Something followed him up."],
   ["note5", "He followed it down to the cellar. The boiler is warm, and it breathes."],
-  ["tapeDown", "Down in the cellar they only watch, then they are gone."],
+  ["tapeDown", "The pale tall husk can lunge. Light interrupts it; the axe buys time; breaking sight lets me leave quietly."],
   ["nestNote", "They were people once. The light hurts them."],
 ];
 function renderKnown() {
@@ -9025,13 +9136,6 @@ function addCellarMaze() {
   gl.position.set(gx - 0.6, 2.4, gate.r + 0.5);
   worldGroup.add(gl);
   flickerLights.push({ light: gl, base: 0.55, phase: 1.3 });
-  [[57.5, 3.5, 0xff3a1a, 0.5], [61.5, 6.5, 0xff5a2a, 0.6]].forEach(([x, z, col, base], i) => {
-    const l = new THREE.PointLight(col, base, 4.2, 2);
-    l.position.set(x, 2.5, z);
-    worldGroup.add(l);
-    flickerLights.push({ light: l, base, phase: 4 + i * 2.7 });
-    addBox(0.08, 0.2, 0.08, x, 2.6, z, 0x1a1816);
-  });
   // levers: coloured handles on the dead-end walls; pulled ones are down
   const seq = state.flags.leverSeq || [];
   CELLAR.levers.forEach((lv, i) => {
@@ -9052,21 +9156,21 @@ function addCellarMaze() {
     worldGroup.add(grp);
   });
   // eyes in the walls, handprints low down
-  const eyeMats = [1, 2, 3].map((s) => new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(drawEyesTex(s)), transparent: true, roughness: 1 }));
-  const handMat = new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(drawHandsTex(2)), transparent: true, roughness: 1 });
+  const handMat = new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(drawHandsTex(2)), transparent: true, opacity: 0.28, roughness: 1, depthWrite: false });
   const decorCells = CELLAR.husks.concat(CELLAR.notes);
   decorCells.forEach((h, i) => {
+    if (i % 3 !== 2) return;
     const sides = closedSides(h.c, h.r);
     if (!sides.length) return;
     const sp = wallSpot(h.c, h.r, sides[i % sides.length], 0.02);
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.48), i % 3 === 2 ? handMat : eyeMats[i % 3]);
-    if (i % 3 === 2) m.scale.set(0.8, 1.6, 1);
-    m.position.set(sp.x, i % 3 === 2 ? 0.85 : 1.8, sp.z);
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.48), handMat);
+    m.scale.set(0.8, 1.6, 1);
+    m.position.set(sp.x, 0.85, sp.z);
     m.rotation.y = sp.ry;
     worldGroup.add(m);
   });
   // things hanging in the chamber, up where the flashlight finds them
-  [[60.7, 5.6], [61.9, 6.5], [60.9, 7.4]].forEach(([x, z], i) => {
+  [[59.6, 8.8], [63.8, 10.7]].forEach(([x, z], i) => {
     const grp = new THREE.Group();
     grp.position.set(x, 3.0, z);
     const rope = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.5, 0.02), new THREE.MeshStandardMaterial({ color: 0x2a2018 }));
@@ -9690,34 +9794,31 @@ function spareHandles() {
   return [0, 1, 2].filter((i) => state.inventory["handle" + i]).length - (state.flags.leverFit || []).length;
 }
 function pullLever(h) {
+  if (!state.flags.powerOn) { showMessage("Restore MAIN POWER at the intake before using the service stations."); return; }
+  if (state.flags.gateOpen) { showMessage("Pressure is stable. The ARCHIVE gate is open."); return; }
   const fit = state.flags.leverFit || (state.flags.leverFit = []);
   if (!fit.includes(h.lever)) { // the lever is just a bare plate: it needs one of the iron handles hidden around the building
-    if (spareHandles() > 0) { fit.push(h.lever); playWoodCrack(); buildWorld(); } else hintOnce("bare", "Nothing to grip.");
+    if (spareHandles() > 0) { fit.push(h.lever); playWoodCrack(); buildWorld(); showMessage("Handle fitted. Pull it to activate this station."); } else showMessage("A handle is missing. Find three: one in the ground hall, two upstairs.");
     return;
   }
   const seq = state.flags.leverSeq || (state.flags.leverSeq = []);
   if (seq.includes(h.lever)) return;
-  seq.push(h.lever);
   playWoodCrack();
-  const k = seq.length - 1;
-  if (CELLAR.order[k] !== h.lever) {
-    // wrong: everything slams back up, and the maze hears it
-    setTimeout(() => {
-      playBang();
-      state.flags.leverSeq = [];
-      state.flags.huskAlarm = true;
-      scareBlackout = 1.1;
-      doorShake = 0.5;
-      buildWorld();
-    }, 450);
+  emitHunterNoise(h.x, h.y, 10, "lever");
+  if (CELLAR.order[seq.length] !== h.lever) {
+    playBang(); state.flags.leverSeq = []; state.flags.huskAlarm = true;
+    scareBlackout = 1.1; doorShake = 0.5; buildWorld();
+    showMessage("Pressure fault. Reset: 1 PUMPS, 2 HEAT RETURN, 3 PURGE.");
     return;
   }
+  seq.push(h.lever);
   if (seq.length === CELLAR.order.length) {
     state.flags.gateOpen = true;
-    setTimeout(() => { playBang(); playWoodCrack(); }, 500);
-    setTimeout(() => { doorShake = 0.6; }, 520);
+    playBang(); playWoodCrack(); doorShake = 0.6;
   }
   buildWorld();
+  if (state.flags.gateOpen) showMessage("ARCHIVE open. John's last recording and the B key are inside.");
+  else { const next = BASEMENT_ROUTE.steps[seq.length]; showMessage("Station stable. Next: " + next.number + " " + next.name + "."); }
 }
 function hitHusk() {
   const p = yawObject.position;

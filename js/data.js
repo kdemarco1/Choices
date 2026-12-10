@@ -388,3 +388,42 @@ ITEMS.push({ id: "mzBatt1", name: "Batteries", x: 56.5, y: 1.5, h: 0.02, color: 
 ITEMS.push({ id: "mzBatt2", name: "Batteries", x: 62.5, y: 9.5, h: 0.02, color: "#c9a15c", height: 0.1, pickupText: "More batteries, tucked behind a pipe." });
 ITEMS.push({ id: "mzPhoto", name: "Photo - John and Maria", trinket: true, x: 64.5, y: 11.5, h: 0.02, color: "#cfc7a8", height: 0.04, pickupText: "A photo of the two of us, as kids." });
 ITEMS.push({ id: "mzTape", name: "Tape - Sept 27", note: true, tape: true, x: 56.5, y: 11.5, h: 0.02, paper: "Sept 27\nif you are hearing this\nyou went further than i did.\nthe gate is not a door.\nit is a mouth, and the\nroom behind it is warm.\ni turned back. i think.\nmaria. don't open it.", sloppy: 1.25, seed: 214 });
+
+// Basement chapter: a legible maintenance loop, with the original stairs, handles and B-key story.
+const BASEMENT_ROUTE = {
+  areas: [[47, 1, 8, 5], [47, 8, 8, 4], [50, 6, 2, 2], [54, 5, 11, 2], [56, 2, 5, 2], [58, 4, 2, 1], [57, 8, 8, 4], [57, 7, 2, 1], [63, 7, 2, 1], [55, 8, 2, 2], [63, 1, 2, 4], [66, 1, 3, 5], [65, 3, 1, 1]],
+  steps: [
+    { lever: 1, number: 1, name: "PUMPS", color: 0x648dba, c: 57, r: 2, side: "N" },
+    { lever: 0, number: 2, name: "HEAT RETURN", color: 0xbd7043, c: 60, r: 11, side: "S" },
+    { lever: 2, number: 3, name: "PURGE", color: 0xc7ae62, c: 64, r: 2, side: "E" },
+  ],
+};
+(function rebuildBasementChapter() {
+  // Only the main basement footprint changes; the upper floors, yard and finale room are untouched.
+  for (let r = 0; r <= 12; r++) for (let c = 46; c <= 69; c++) MAP[r][c] = 1;
+  BASEMENT_ROUTE.areas.forEach(([x, z, w, d]) => { for (let r = z; r < z + d; r++) for (let c = x; c < x + w; c++) MAP[r][c] = 0; });
+  BASEMENT_ROUTE.steps.forEach(step => {
+    Object.assign(CELLAR.levers[step.lever], { c: step.c, r: step.r, side: step.side });
+    Object.assign(HOTSPOTS.find(h => h.id === "lever" + step.lever), { x: step.c + 0.5, y: step.r + 0.5, label: "Pull " + step.number + " " + step.name + " Lever" });
+  });
+  CELLAR.notes = [{ c: 57, r: 3 }, { c: 60, r: 9 }];
+  Object.assign(CELLAR.husks[6], { c: 58, r: 2 });
+  Object.assign(CELLAR.husks[7], { c: 64, r: 9 });
+  Object.assign(CELLAR.husks[9], { c: 63, r: 2 });
+  const move = (id, x, y, h) => Object.assign(ITEMS.find(it => it.id === id), { x, y, h });
+  move("note5", 50.4, 1.5, 0.82);
+  move("mazeNote0", 57.5, 3.2, 0.045);
+  move("mazeNote1", 60.4, 9.0, 0.045);
+  move("mzBatt1", 59.5, 2.5, 0.045);
+  move("mzTape", 50.5, 9.4, 0.52);
+  move("nestNote", 67.25, 2.25, 0.87);
+  move("elevKey", 67.85, 2.2, 0.87);
+  const write = (id, paper) => { ITEMS.find(it => it.id === id).paper = paper; };
+  write("note5", "Sept 28\nMaria, start at the main\nbreaker beside this bench.\nThe lift needs power.\nThe archive gate needs\nthree removable handles:\none in the ground-floor\nhall, two upstairs.\nI marked the service route.\nDon't follow my voice.");
+  write("tapeDown", "Sept 26\nThe things down here are\nnot all the same.\nMost fade in the light.\nThe pale tall one draws\nits arms back, then lunges.\nLight stops it. The axe\nbuys time. Break sight\nand leave quietly.\nWatch the hands, Maria.");
+  write("mazeNote0", "Sept 26\n1 — PUMPS\nThe blue line drains\nthe pressure first.\nFit a handle, then pull.\nThe handles are upstairs\nand in the ground hall.\nNext: 2 HEAT RETURN,\nacross the service walk.");
+  write("mazeNote1", "Sept 27\n2 — HEAT RETURN\nPumps first. Heat second.\n3 PURGE last, beside\nthe archive gate.\nWrong order wakes them.\nThe loop through stores\nleads back to the stairs.\nI left our photograph.");
+  write("mzTape", "Sept 27\nI sat in the stores\nand listened to the pipes.\nThree stations. One gate.\nThe return walk joins\nthe intake by the stairs.\nIf you need to leave,\nfollow the EXIT markings.\nYou can still turn back.");
+  write("nestNote", "Sept 29\nThey were people once.\nI came for the breaker.\nI kept going for the voice.\nIt sounded like you.\nThe lift has a lower stop:\nB. The key is beside me.\nTake it back to the lift.\nIf you hear me below,\nmake sure it is {me}.");
+  HOTSPOTS.push({ id: "basementRoute", x: 49.25, y: 1.9, label: "Read Maintenance Route", basementRoute: true });
+})();
