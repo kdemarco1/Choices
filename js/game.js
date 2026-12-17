@@ -175,7 +175,7 @@ const BATTERY_LIFE_SECONDS = 140;
 const BATTERY_DRAIN_RATE = 100 / BATTERY_LIFE_SECONDS;
 
 function hasFlashlightOn() {
-  return !!(state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
+  return !!(!state.hiding && state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
 }
 
 // With the breaker on, the ground floor (lobby, hall, apartments, stairwell, staff room) is lit by ceiling fluorescents.
@@ -184,9 +184,8 @@ function inApt2(x, z) {
 }
 function groundLit() {
   const p = yawObject.position;
-  if (inApt2(p.x, p.z) && !state.flags.apt2Light) return false; // apartment 2 has its own wall switch
   if (levelOf(p.x) !== 0) return false;
-  if (inApt2(p.x, p.z)) return !!(state.flags.powerOn && state.flags.apt2Light); // its own wall switch
+  if (inApt2(p.x, p.z)) return !!state.flags.powerOn; // room lighting follows main power
   return !state.flags.lobbyDead && p.x < 11 && p.z >= 10 && p.z < DOOR_ROW; // the lobby (until its lights die); everything else is dark
 }
 
@@ -796,6 +795,7 @@ function playKnock() {
 }
 
 function toggleFlashlight() {
+  if (state.hiding) return;
   if (state.flags.hints && state.flags.hints.f) hideHint();
   if (!state.inventory.flashlight) {
     return;
@@ -869,6 +869,7 @@ function showScreen(id) {
 // ---- title screen -----------------------------------------------------------
 
 function resetRun() {
+  state.hideExitGrace = 0;
   clearFurnitureViews();
   if (caughtAnim) { camera.rotation.x = 0; camera.rotation.z = 0; }
   caughtAnim = null; stepZ = 0;
@@ -1080,8 +1081,10 @@ function pollGamepad(dt) {
     padMoveY = -dz(gp.axes[1] || 0);
     padSprint = b(6) || b(7) || b(10);
     const lx = dz(gp.axes[2] || 0), ly = dz(gp.axes[3] || 0);
-    yawObject.rotation.y -= lx * 2.6 * state.settings.sens * dt;
-    camera.rotation.x = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, camera.rotation.x - ly * 2.0 * state.settings.sens * dt));
+    if (!state.hiding) {
+      yawObject.rotation.y -= lx * 2.6 * state.settings.sens * dt;
+      camera.rotation.x = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, camera.rotation.x - ly * 2.0 * state.settings.sens * dt));
+    } else padMoveX = padMoveY = 0;
     if (press[0]) handleInteract();
     if (press[2]) toggleFlashlight();
     if (press[3]) cycleHeld();
@@ -1536,6 +1539,7 @@ const AXE_WIND = { p: [0.3, 0.12, -0.32], r: [0.2, 1.1, 2.3] };
 const AXE_HIT = { p: [-0.05, -0.34, -0.7], r: [1.0, 1.35, -0.55] };
 const SWING_TIME = { wind: 0.22, hit: 0.14, back: 0.3 };
 function swingAxe() {
+  if (state.hiding) return;
   if (state.phase !== "explore" || state.activeNpc || state.transition || state.flags.tut === "open") return;
   if (state.held !== "axe" || !state.inventory.axe || state.swing) return;
   state.swing = { t: 0, hit: false };
@@ -1602,6 +1606,7 @@ function swingImpact() {
 
 var heldLift = 0; // in a locker the held item rises into the gap you can see through
 function updateHeldFlashlight(dt) {
+  if (state.hiding) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
   heldLift += ((state.hiding ? 1 : 0) - heldLift) * Math.min(1, dt * 8);
   if (state.reach) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
   heldAxe.visible = state.held === "axe" && !!state.inventory.axe;
@@ -2826,7 +2831,7 @@ function addFluorescents() {
   const px = yawObject.position.x;
   if (px >= 21) return;
   // the lobby tubes are always on; the only flat tube is apartment 2's, and only once its wall switch is flipped
-  const spots = (state.flags.lobbyDead ? [] : FLUORESCENTS).map(([x, z]) => [x, z, 20, 14]).concat(state.flags.powerOn && state.flags.apt2Light ? [[APT_DEFS.find((a) => a.id === "apt2").ox + 1.5, 2.0, 9, 5]] : []);
+  const spots = (state.flags.lobbyDead ? [] : FLUORESCENTS).map(([x, z]) => [x, z, 20, 14]).concat(state.flags.powerOn ? [[APT_DEFS.find((a) => a.id === "apt2").ox + 1.5, 2.0, 9, 5]] : []);
   const tubeMat = new THREE.MeshBasicMaterial({ color: 0xeaf6e0 });
   fluoTubeMat = tubeMat;
   spots.forEach(([x, z, power, reach]) => {
@@ -2990,7 +2995,7 @@ function addApartment(a) {
   });
 
   // ---- couch (west wall, south end) and a small desk (south-east corner)
-  furn(2.45, 3.6, W, [0.5, 0.7], (b) => {
+  if (a.id !== "apt2") furn(2.45, 3.6, W, [0.5, 0.7], (b) => {
     b(0.7, 0.05, 0.5, 0, 0.74, 0, wood);
     b(0.04, 0.72, 0.46, -0.31, 0.36, 0, darkwood);
     b(0.04, 0.72, 0.46, 0.31, 0.36, 0, darkwood);
@@ -2999,7 +3004,7 @@ function addApartment(a) {
   addBox(0.9, 0.012, 1.0, ox + 1.4, 0.009, 2.5, 0x3b2323); // worn rug
   if (a.id === "apt2") {
     // lived-in clutter: window with broken blinds and torn curtains, lamp, laundry, takeout, trash
-    // the window on the back (north) wall: moonlight, a curtain drawn part-way, a wall switch by the door
+    // the window on the back (north) wall: moonlight and a curtain drawn part-way
     const wx = ox + 1.5;
     const paneMat = new THREE.MeshBasicMaterial({ color: 0x3a5486, fog: false });
     const pane = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.0, 0.01), paneMat);
@@ -3030,9 +3035,6 @@ function addApartment(a) {
       q.position.set(wx + dx + 0.1, 0.02, 1.0 + dz);
       worldGroup.add(q);
     });
-    // the light switch, left of the door as you come in
-    addBox(0.09, 0.14, 0.015, ox + 0.9, 1.3, 3.99, 0xcfc8b4);
-    addBox(0.025, 0.05, 0.02, ox + 0.9, state.flags.apt2Light ? 1.33 : 1.27, 3.98, 0x2a2a28);
     furn(1.28, 0.34, 0, null, (b) => { // lamp on the nightstand
       b(0.12, 0.03, 0.12, 0, 0.52, 0, 0x2a2a28);
       b(0.03, 0.2, 0.03, 0, 0.64, 0, 0x2a2a28);
@@ -6608,6 +6610,7 @@ let bounceTick = 0, bounceDist = 8;
 
 // change batteries: the quick key (R) or Use in the inventory
 function useBatteries() {
+  if (state.hiding) return false;
   if (state.batteries <= 0 || state.batteryLevel >= 100) return false;
   state.batteries -= 1;
   state.batteryLevel = 100;
@@ -6641,7 +6644,7 @@ function onPointerLockChange() {
 }
 
 function onMouseMove(e) {
-  if (document.pointerLockElement !== renderer.domElement || state.activeNpc) return;
+  if (document.pointerLockElement !== renderer.domElement || state.activeNpc || state.hiding) return;
   yawObject.rotation.y -= e.movementX * MOUSE_SENSITIVITY * state.settings.sens;
   camera.rotation.x -= e.movementY * MOUSE_SENSITIVITY * state.settings.sens;
   camera.rotation.x = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, camera.rotation.x));
@@ -6663,29 +6666,73 @@ canvas.addEventListener("click", () => {
 
 // ---- interaction (proximity + "E") -------------------------------------------
 
+// Door focus is shared by every hinged door, on both faces and throughout its swing.
+function playerBlocksDoor(door) {
+  const p = yawObject.position, r = PLAYER_RADIUS + 0.02;
+  const x = Math.floor(door.x), z = Math.floor(door.y);
+  return p.x + r > x && p.x - r < x + 1 && p.z + r > z && p.z - r < z + 1;
+}
+function doorCloseBlockReason(door) {
+  if (playerBlocksDoor(door)) return "Step clear of the doorway to close it";
+  const e = state.entity;
+  if ((e.mode === "active" && Math.hypot(e.x - door.x, e.z - door.y) < 1.1)
+    || husks.some(h => h.mode !== "dead" && h.mode !== "gone" && Math.hypot(h.x - door.x, h.z - door.y) < 1.0)) return "Something is blocking the doorway";
+  return "";
+}
+function doorApproachVisible(door, x, z) {
+  const p = yawObject.position, steps = Math.max(1, Math.ceil(Math.hypot(x - p.x, z - p.z) / 0.08));
+  const dc = Math.floor(door.x), dr = Math.floor(door.y);
+  for (let i = 1; i < steps; i++) {
+    const sx = p.x + (x - p.x) * i / steps, sz = p.z + (z - p.z) * i / steps;
+    // A closed door fills its own collision cell; it must not hide its own handle.
+    if (Math.floor(sx) === dc && Math.floor(sz) === dr) {
+      if (solids.some(s => sx > s.minX && sx < s.maxX && sz > s.minZ && sz < s.maxZ)) return false;
+      continue;
+    }
+    if (isWall(sx, sz)) return false;
+  }
+  return true;
+}
+function focusedDoorTarget() {
+  if (state.hiding) return null;
+  const p = yawObject.position, fx = -Math.sin(yawObject.rotation.y), fz = -Math.cos(yawObject.rotation.y);
+  const eyeY = p.y + camera.position.y, pitch = Math.tan(camera.rotation.x);
+  let best = null, bestScore = -Infinity;
+  for (const door of doorList()) {
+    if (levelOf(door.x) !== levelOf(p.x)) continue;
+    const open = isDoorOpen(door);
+    if (open && door.noClose) continue;
+    const reach = open ? 3 : Math.max(1.8, door.interactionDistance || 1.4);
+    if (Math.hypot(door.x - p.x, door.y - p.z) > reach + DOOR_W) continue;
+    const pivot = doorPivots[door.id];
+    const angle = pivot ? pivot.rotation.y : open ? (door.openAngle !== undefined ? door.openAngle : DOOR_OPEN_ANGLE) : 0;
+    const points = [-0.3, 0, 0.3].map(dx => ({x: door.x + dx, z: door.y}));
+    for (const t of [0.2, 0.5, 0.85]) points.push({x: door.x - DOOR_W / 2 + Math.cos(angle) * DOOR_W * t, z: door.y - Math.sin(angle) * DOOR_W * t});
+    for (const point of points) {
+      const dx = point.x - p.x, dz = point.z - p.z, distance = Math.hypot(dx, dz);
+      if (distance < 0.08 || distance > reach) continue;
+      const aim = (dx * fx + dz * fz) / distance, height = eyeY + pitch * distance;
+      if (aim < 0.75 || height < 0.4 || height > DOOR_H + 0.15 || !doorApproachVisible(door, point.x, point.z)) continue;
+      const score = aim - distance * 0.04;
+      if (score <= bestScore) continue;
+      bestScore = score;
+      const insideApt2 = door.id === "apt2" && inApt2(p.x, p.z);
+      const locked = door.locked && !(door.keyId && state.inventory[door.keyId]) && !insideApt2;
+      const blocked = open ? doorCloseBlockReason(door) : "";
+      best = {type: "door", id: door.id, label: blocked || (open ? "Close Door" : locked ? "Try Locked Door" : "Open Door"), status: !!blocked};
+    }
+  }
+  return best;
+}
+
 function nearestInteractable() {
+  const focusedDoor = focusedDoorTarget();
+  if (focusedDoor) return focusedDoor;
   const px = yawObject.position.x;
   const py = yawObject.position.z; // grid "y" is world Z
   let closest = null;
   let closestDist = INTERACT_DIST;
   let searchedTarget = null, searchedDist = 1.4;
-
-  // Shutting a door matters (it's how you get away), so looking straight at an open door beats clutter beside it.
-  {
-    const fx = -Math.sin(yawObject.rotation.y), fz = -Math.cos(yawObject.rotation.y);
-    const aim = (x, y) => { const dd = Math.hypot(x - px, y - py); return dd > 0 ? ((x - px) * fx + (y - py) * fz) / dd : 1; };
-    let best = null, bd = Infinity;
-    doorList().forEach((door) => {
-      if (door.noClose || !isDoorOpen(door)) return;
-      const dd = Math.hypot(door.x - px, door.y - py);
-      if (dd > 0.45 && dd < 3.0 && aim(door.x, door.y) > 0.8 && dd < bd) { bd = dd; best = door; }
-    });
-    if (best) {
-      const rival = ITEMS.some((it) => !state.inventory[it.id] && !it.hidden && Math.hypot(it.x - px, it.y - py) < 0.6 && aim(it.x, it.y) > 0.93)
-        || HOTSPOTS.some((h) => h.id !== "boards" && Math.hypot(h.x - px, h.y - py) < Math.min(0.7, bd - 0.2) && aim(h.x, h.y) > 0.93);
-      if (!rival) return { type: "door", id: best.id, label: "Close Door" };
-    }
-  }
 
   NPCS.forEach((npc) => {
     const d = Math.hypot(npc.x - px, npc.y - py);
@@ -6709,33 +6756,9 @@ function nearestInteractable() {
 
   if (closest) return closest;
 
-  // No item in reach — fall back to the nearest closed door.
+  // Looking away from a door leaves nearby furniture, fixtures and pickups available.
   let doorTarget = null;
   let doorDist = Infinity;
-  doorList().forEach((door) => {
-    if (isDoorOpen(door)) {
-      // an open door can be shut again, as long as you're not standing in it
-      const dd = Math.hypot(door.x - px, door.y - py);
-      // facing it, close enough to reach, but not standing in the doorway itself
-      const fx = -Math.sin(yawObject.rotation.y), fz = -Math.cos(yawObject.rotation.y);
-      const facing = dd > 0 && ((door.x - px) * fx + (door.y - py) * fz) / dd > 0.3;
-      if (dd > 0.45 && dd < 3.0 && facing && dd < doorDist && !door.noClose) {
-        doorDist = dd;
-        doorTarget = { type: "door", id: door.id, label: "Close Door" };
-      }
-      return;
-    }
-    const d = Math.hypot(door.x - px, door.y - py);
-    if (d < (door.interactionDistance || 1.4) && d < doorDist) {
-      doorDist = d;
-      const canUnlock = door.keyId && state.inventory[door.keyId];
-      doorTarget = {
-        type: "door",
-        id: door.id,
-        label: canUnlock ? door.unlockLabel || "Unlock Door" : door.label,
-      };
-    }
-  });
   FIXTURES.forEach((f) => {
     const d = Math.hypot(f.x - px, f.y + 0.5 - py);
     if (d < 1.4 && d < doorDist) {
@@ -6746,6 +6769,7 @@ function nearestInteractable() {
     }
   });
   HOTSPOTS.forEach((h) => {
+    if (h.hide && h.disabled) return;
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
@@ -6764,7 +6788,7 @@ function nearestInteractable() {
         return;
       }
       if (h.lever !== undefined) label = (state.flags.leverSeq || []).includes(h.lever) ? "" : (state.flags.leverFit || []).includes(h.lever) ? h.label : (spareHandles() > 0 ? "Fit Handle" : "Bare Lever");
-      if (h.hide) label = "Hide";
+      if (h.hide) label = h.label || "Hide";
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
       if (h.elevatorDown && state.inventory.elevKey) label = "Use Elevator Key";
       if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
@@ -6782,6 +6806,7 @@ function nearestInteractable() {
 // Walking on stairs: the camera follows the steps; reaching the far end fades out and moves you to the next level.
 function updatePlayerHeight(dt) {
   const p = yawObject.position;
+  if (state.hiding) { p.y = EYE_HEIGHT + floorHeight(state.hiding.fx, state.hiding.fz); camera.position.y = -0.1; yawObject.rotation.y = state.hiding.yaw; camera.rotation.set(0, 0, 0); return; }
   if (state.transition) {
     state.transition.t += dt;
     const tr = state.transition;
@@ -6863,6 +6888,7 @@ function showMessage(text) {
   } catch (e) {}
 }
 function hintOnce(key, text) {
+  if (state.hiding) return false;
   if (!state.flags.hints) state.flags.hints = {};
   if (state.flags.hints[key] || hintBusy() || state.phase !== "explore") return false;
   state.flags.hints[key] = true;
@@ -6894,7 +6920,7 @@ function updateInteractPrompt() {
   updateTutorialBanner();
   updateControlHints();
   const prompt = document.getElementById("interact-prompt");
-  if (state.activeNpc || state.phase === "breaker" || !state.settings.showPrompts) {
+  if (state.activeNpc || state.hiding || state.phase === "breaker" || !state.settings.showPrompts) {
     prompt.classList.add("hidden");
     return;
   }
@@ -6912,8 +6938,9 @@ function updateInteractPrompt() {
     prompt.classList.add("hidden");
     return;
   }
-  if (hintBusy()) { prompt.classList.add("hidden"); return; } // one message at a time: a hint or "No power" replaces the prompt
-  prompt.textContent = (target.searchedNearby ? target.searchedNearby + " · " : "") + (target.searched ? target.label : "Press " + kn("interact") + " to " + target.label.toLowerCase());
+  if (hintBusy() && target.type === "door") hideHint();
+  if (hintBusy()) { prompt.classList.add("hidden"); return; }
+  prompt.textContent = (target.searchedNearby ? target.searchedNearby + " · " : "") + (target.searched || target.status ? target.label : "Press " + kn("interact") + " to " + target.label.toLowerCase());
   prompt.classList.remove("hidden");
 }
 
@@ -7043,12 +7070,13 @@ function handleInteract(pre) {
     addLog(f.text);
   } else if (target.type === "door") {
     const door = doorList().find((d) => d.id === target.id);
+    if (!door) return;
     emitHunterNoise(door.x, door.y, 8, "door");
     if (isDoorOpen(door)) {
-      const e = state.entity;
-      const blocked = (e.mode === "active" && Math.hypot(e.x - door.x, e.z - door.y) < 1.1) || husks.some((h) => h.mode !== "dead" && h.mode !== "gone" && Math.hypot(h.x - door.x, h.z - door.y) < 1.0);
+      if (door.noClose) return;
+      const blocked = doorCloseBlockReason(door);
       if (blocked) {
-        playClick();
+        playClick(); showMessage(blocked + ".");
         return;
       }
       if (door.isFront) state.frontDoorOpen = false;
@@ -7059,7 +7087,7 @@ function handleInteract(pre) {
     if (door.isFront) {
       state.frontDoorOpen = true;
       playDoorCreak(door);
-    } else if (door.locked && !(door.keyId && state.inventory[door.keyId])) {
+    } else if (door.locked && !(door.keyId && state.inventory[door.keyId]) && !(door.id === "apt2" && inApt2(yawObject.position.x, yawObject.position.z))) {
       playJingle();
       showMessage("Locked");
     } else {
@@ -7175,6 +7203,7 @@ const HELD_ORDER = ["flashlight", "axe", "hands"];
 const HELD_NAMES = { flashlight: "Flashlight", axe: "Axe", hands: "Empty Hands" };
 
 function equip(id) {
+  if (state.hiding) return;
   if (!state.inventory[id] || state.held === id) return;
   if (state.held === "flashlight") state.flashlightOn = false;
   state.held = id;
@@ -7497,7 +7526,12 @@ function runOpening() {
   at(15500, () => { try { playScrape(); } catch (e) {} });
 }
 function updateStory(dt) {
-  if (state.phase !== "explore" || state.transition) return;
+  if (state.phase !== "explore" || state.transition || state.hiding) return;
+  // Preserve the one-time window scare without a switch competing with the exit.
+  if (state.flags.powerOn && inApt2(yawObject.position.x, yawObject.position.z) && !state.flags.apt2Light) {
+    state.flags.apt2Light = true;
+    startWindowRun();
+  }
   const lvl = levelOf(yawObject.position.x);
   if (lvl === 2 && yawObject.position.z < 13 && state.settings.showPrompts) {
     if (!state.flags.powerOn) hintOnce("basementIntake", "MAIN BREAKER first. Read the maintenance route beside the stairs.");
@@ -8202,17 +8236,18 @@ function restorePower() {
 }
 
 const DEATH_TIPS = [
-  "A shut door stops it. It can't open them.",
+  "Closed doors buy time. Hiding cover breaks the chase.",
   "It is faster in the dark. Keep your light on.",
   "The beam makes it back away.",
-  "Lockers hide you. Hold Shift to hold your breath.",
+  "Hide in cover, watch it pass, and wait for the clear cue.",
   "Throw a tin can away from you and it goes to look.",
   "It hears you run. Walking is quieter.",
 ];
 let tipIdx = 0;
 function caughtByEntity(cause, source) {
+  if (state.hiding || state.hideExitGrace > 0) return;
   let tip = DEATH_TIPS[tipIdx++ % DEATH_TIPS.length];
-  if (cause === "hide") tip = "Hold Shift while it stands outside the locker.";
+  if (cause === "hide") tip = "Wait for the creature to move away before leaving cover.";
   else if (cause === "husk") tip = "When it draws its arms back, use the light or step aside. An axe hit buys time to escape.";
   else if (sprintK > 0.5 || loudT > 0.3) tip = "It heard you. Walking is quieter than running.";
   let te = document.getElementById("caught-tip");
@@ -8286,6 +8321,7 @@ const HUNTER_MEMORY_SECONDS = 12;
 const HUNTER_SEARCH_SECONDS = 5;
 const HUNTER_SIGHT_COS = Math.cos(Math.PI * 0.4); // 144-degree forward field
 function resetHunterPerception(e) {
+  e.hidePass = null;
   e.awareness = { state: "patrol", goal: null, memory: 0, searchLeft: 0,
     anchor: null, waypoint: 0, wait: 0, time: 0, knownLocker: null,
     ignoreLocker: null, heardCan: null, heardNoise: null, seesPlayer: false };
@@ -8353,16 +8389,10 @@ function updateHunterPerception(e, dt, inBeam, breaking) {
   if (a.ignoreLocker) a.ignoreLocker.t = Math.max(0, a.ignoreLocker.t - dt);
   a.seesPlayer = false;
   if (breaking) { a.state = "scripted"; a.goal = { x: p.x, z: p.z, kind: "breaker" }; return a; }
+  if (hiding) { a.knownLocker = null; a.goal = null; a.memory = 0; a.state = "patrol"; return a; }
   if (!hiding && (inBeam || hunterCanSee(e, p.x, p.z))) {
     a.seesPlayer = true;
     rememberHunterGoal(e, p.x, p.z, "seen"); e.chase = 3;
-    return a;
-  }
-  const ignored = hiding && a.ignoreLocker && a.ignoreLocker.t > 0 && Math.hypot(hiding.fx - a.ignoreLocker.x, hiding.fz - a.ignoreLocker.z) < 0.25;
-  if (hiding && levelOf(hiding.fx) === e.level && !hiding.held && !ignored && Math.hypot(hiding.fx - e.x, hiding.fz - e.z) < 1.8 && hasLineOfSight(e.x, e.z, hiding.fx, hiding.fz)) {
-    if (!a.knownLocker || Math.hypot(a.knownLocker.x - hiding.fx, a.knownLocker.z - hiding.fz) > 0.25) { e.noticed = 0; e.search = 0; }
-    a.knownLocker = { x: hiding.fx, z: hiding.fz };
-    rememberHunterGoal(e, hiding.fx, hiding.fz, "locker");
     return a;
   }
   if (!hiding && sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && hunterHears(e, p.x, p.z, 10)) {
@@ -8469,6 +8499,11 @@ function updateEntity(dt) {
   }
 
   // active
+  if (!breaking && movePastHiding(e, dt, true)) {
+    entityGroup.visible = true; entityGroup.position.set(e.x, 0, e.z); entityGroup.rotation.y = e.facing || 0;
+    animateEntity(dt, 1.4, 0.2, false); setFear(state.hiding ? 0.15 : 0); entityTension = state.hiding ? 0.15 : 0;
+    return;
+  }
   if (isOutside()) {
     if (e.awareness) forgetHunterGoal(e);
     entityGroup.visible = false;
@@ -8614,23 +8649,7 @@ function updateEntity(dt) {
     if (e.rasp <= 0 && nd < 9 && !state.hiding) { e.rasp = 2.6 + Math.random() * 1.6 - near; try { playCreatureBreath(e.x, e.z, near); } catch (x) {} }
   }
 
-  if (state.hiding) {
-    // it stands outside the locker and sniffs: hold your breath and it eventually gives up; gasp and it opens the door
-    const hz = Math.hypot(state.hiding.fx - e.x, state.hiding.fz - e.z);
-    const known = awareness.knownLocker;
-    if (known && Math.hypot(known.x - state.hiding.fx, known.z - state.hiding.fz) < 0.25 && hz < 1.6 && hasLineOfSight(e.x, e.z, known.x, known.z)) {
-      e.breathT = (e.breathT || 0) - dt;
-      if (e.breathT <= 0 && hz < 2.4) { e.breathT = 1.6 + Math.random() * 1.2; try { playBreathBehind(); } catch (x) {} } // you can hear it breathing outside the door
-      e.search = (e.search || 0) + dt;
-      if (state.hiding.held) e.noticed = Math.max(0, (e.noticed || 0) - dt * 0.7);
-      else { e.noticed = (e.noticed || 0) + dt; if (e.noticed >= 1.5) { exitHide(true); caughtByEntity("hide"); return; } }
-      if (e.search >= 4) {
-        awareness.ignoreLocker = { x: known.x, z: known.z, t: 8 };
-        forgetHunterGoal(e); e.search = 0; e.noticed = 0;
-        maria("hide", "It walked right past me.");
-      }
-    }
-  } else if (nd < ENTITY_CATCH_DIST && !inBeam && !(e.react > 0.4) && hasLineOfSight(p.x, p.z, e.x, e.z)) {
+  if (nd < ENTITY_CATCH_DIST && !inBeam && !(e.react > 0.4) && hasLineOfSight(p.x, p.z, e.x, e.z)) {
     caughtByEntity();
     return;
   }
@@ -9356,55 +9375,145 @@ function noiseMul() {
   return loudT > 0 ? 1.8 : sprintK > 0.5 ? 1.6 : moving ? 0.8 : 0.5;
 }
 let hideEl = null, barEl = null, barFill = null;
+// Strategic hiding: cover, a forward-only view, and collision-tested pass-by routes.
+let hideStatus = null, hidingArt = null;
+function getHidingArt() {
+  if(hidingArt)return hidingArt;
+  const material=color=>new THREE.MeshStandardMaterial({color,roughness:.9});
+  hidingArt={box:new THREE.BoxGeometry(1,1,1),plane:new THREE.PlaneGeometry(1,1),wood:material(0x594635),metal:material(0x35453f),cupboard:material(0x454f50),dark:material(0x101613),handle:material(0x9d967b),label:new THREE.MeshStandardMaterial({map:makeSignTexture("HIDE","#28352d","#bec8af"),roughness:1})};return hidingArt;
+}
+function hidingPassPoints(h) {
+  const fx=Math.round(-Math.sin(h.yaw)),fz=Math.round(-Math.cos(h.yaw)),candidates=[];
+  for(let z=Math.floor(h.ly-3)+.5;z<h.ly+3.6;z++)for(let x=Math.floor(h.lx-3)+.5;x<h.lx+3.6;x++){
+    const dx=x-h.lx,dz=z-h.ly,front=dx*fx+dz*fz,side=-dx*fz+dz*fx;
+    if(front<.8||front>3||Math.abs(side)>1.6||levelOf(x)!==levelOf(h.x)||!canStand(x,z)||!cellFree(Math.floor(x),Math.floor(z))||!hasLineOfSight(h.x,h.y,x,z)||!entityPath(h.x,h.y,x,z))continue;
+    candidates.push({x,z,side,score:Math.abs(front-1.5)+Math.abs(side)*.5});
+  }
+  candidates.sort((a,b)=>a.score-b.score);if(!candidates.length)return[];
+  const center=candidates[0],left=candidates.filter(p=>p.side<center.side-.6).sort((a,b)=>a.score-b.score)[0],right=candidates.filter(p=>p.side>center.side+.6).sort((a,b)=>a.score-b.score)[0];
+  return[left,center,right].filter(Boolean).map(({x,z})=>({x,z}));
+}
+function placeHidingCover(h) {
+  const plan=h.hidePlan;if(!plan){h.disabled=true;return false;}
+  const protectedPoints=[...ENTITY_SPAWNS_BY_LEVEL[levelOf(plan.x)],...(levelOf(plan.x)===2?CELLAR.husks.map(p=>[p.c+.5,p.r+.5]):[])].filter(([x,z])=>canStand(x,z));
+  const tryPlace=(x,z,yaw)=>{
+    const fx=Math.round(-Math.sin(yaw)),fz=Math.round(-Math.cos(yaw)),w=fx?.64:.8,d=fx?.8:.64,ex=x+fx*.85,ez=z+fz*.85,[x0,x1,z0,z1]=plan.zone;
+    if(x-w/2<x0||x+w/2>x1||z-d/2<z0||z+d/2>z1||!isWall(x-fx*.46,z-fz*.46))return false;
+    const rect={minX:x-w/2,maxX:x+w/2,minZ:z-d/2,maxZ:z+d/2,hidingCover:h.id};
+    if(entityBlock.some(b=>rect.minX<b.maxX&&rect.maxX>b.minX&&rect.minZ<b.maxZ&&rect.maxZ>b.minZ))return false;
+    for(let px=rect.minX;px<=rect.maxX+.001;px+=.1)for(let pz=rect.minZ;pz<=rect.maxZ+.001;pz+=.1)if(isWall(px,pz))return false;
+    if(!canStand(ex,ez)||doorList().some(door=>Math.hypot(x-door.x,z-door.y)<1.0||Math.hypot(ex-door.x,ez-door.y)<.85))return false;
+    if(HOTSPOTS.some(s=>!s.hide&&levelOf(s.x)===levelOf(x)&&Math.hypot(ex-s.x,ez-s.y)<.85)||ITEMS.some(it=>!it.hidden&&levelOf(it.x)===levelOf(x)&&Math.hypot(ex-it.x,ez-it.y)<1.22))return false;
+    solids.push(rect);
+    if(!canStand(ex,ez)||!cellFree(Math.floor(ex),Math.floor(ez))||protectedPoints.some(([px,pz])=>!canStand(px,pz))){solids.pop();return false;}
+    const candidate={...h,lx:x,ly:z,yaw,x:ex,y:ez},points=hidingPassPoints(candidate);
+    if(!points.length||!hidingDeparture({x:ex,z:ez},{fx:ex,fz:ez},points.at(-1).x,points.at(-1).z)){solids.pop();return false;}
+    Object.assign(h,{lx:x,ly:z,x:ex,y:ez,yaw,passPoints:points,disabled:false,placed:true});return true;
+  };
+  if(h.placed&&tryPlace(h.lx,h.ly,h.yaw))return true;
+  if(tryPlace(plan.x,plan.z,plan.yaw))return true;
+  const candidates=[];
+  for(let z=plan.zone[2]+.375;z<plan.zone[3]-.3;z+=.25)for(let x=plan.zone[0]+.375;x<plan.zone[1]-.3;x+=.25)for(const yaw of[plan.yaw,0,Math.PI/2,Math.PI,-Math.PI/2])candidates.push({x,z,yaw,score:Math.hypot(x-plan.x,z-plan.z)+(yaw===plan.yaw?0:.15)});
+  candidates.sort((a,b)=>a.score-b.score);for(const p of candidates)if(tryPlace(p.x,p.z,p.yaw))return true;
+  h.disabled=true;return false;
+}
+function hidingPath(sx,sz,gx,gz) {
+  const original=state.doorsOpen;state.doorsOpen={...original};
+  try{
+    for(const door of doorList())if(!door.isFront&&!door.noClose&&levelOf(door.x)===levelOf(sx)&&(!door.locked||state.inventory[door.keyId]))state.doorsOpen[door.id]=true;
+    return entityPath(sx,sz,gx,gz);
+  }finally{state.doorsOpen=original;}
+}
+function hidingDeparture(e,hd,fromX,fromZ,stayAway=false) {
+  const level=levelOf(e.x),range=level===0?[1,20]:level===1?[23,45]:[47,69],options=[];
+  for(let z=1.5;z<12.5;z++)for(let x=range[0]+.5;x<range[1];x++){
+    const distance=Math.hypot(x-hd.fx,z-hd.fz);
+    if(distance<6.5||(stayAway&&Math.hypot(x-fromX,z-fromZ)<2)||!canStand(x,z)||!cellFree(Math.floor(x),Math.floor(z)))continue;
+    const score=(!hasLineOfSight(hd.fx,hd.fz,x,z)?30:0)+Math.min(11,distance)-Math.hypot(x-fromX,z-fromZ)*.15;options.push({x,z,score});
+  }
+  options.sort((a,b)=>b.score-a.score);
+  for(const goal of options){const path=hidingPath(fromX,fromZ,goal.x,goal.z);if(path&&(!stayAway||path.every(([x,z])=>Math.hypot(x+.5-hd.fx,z+.5-hd.fz)>4)))return goal;}
+  return null;
+}
+function movePastHiding(e,dt,hunter) {
+  const hd=state.hiding,valid=hd&&Number.isFinite(hd.fx),old=e.hidePass;
+  if((!valid&&!old&&!(state.hideExitGrace>0))||state.phase!=="explore"||state.transition||state.activeNpc)return false;
+  if(valid&&levelOf(e.x)!==levelOf(hd.fx))return false;
+  if(!valid&&old&&old.stage==="patrol"&&!(state.hideExitGrace>0)){e.hidePass=null;if(hunter&&e.awareness)forgetHunterGoal(e);if(e.counterplay){e.counterplay.phase="idle";e.counterplay.goal=null;e.counterplay.memory=0;e.counterplay.cooldown=1.5;}return false;}
+  if(!old||valid&&old.id!==hd.id){
+    const shelter=valid?hd:{id:"exit",fx:yawObject.position.x,fz:yawObject.position.z,passPoints:[],actors:[]};
+    let points=Math.hypot(e.x-shelter.fx,e.z-shelter.fz)<12?(shelter.passPoints||[]).filter(p=>hidingPath(e.x,e.z,p.x,p.z)):[];
+    if(points.length>1&&Math.hypot(e.x-points.at(-1).x,e.z-points.at(-1).z)<Math.hypot(e.x-points[0].x,e.z-points[0].z))points=[...points].reverse();
+    const last=points.at(-1)||{x:e.x,z:e.z},away=hidingDeparture(e,shelter,last.x,last.z);
+    e.hidePass={id:shelter.id,fx:shelter.fx,fz:shelter.fz,points,index:0,goal:points[0]||away,away,stage:points.length?"pass":"depart",path:null,repath:0,step:0,stuck:0};
+    e.path=null;e.chase=0;e.react=0;e.stare=0;e.noticed=0;
+    if(hunter&&e.awareness){e.awareness.knownLocker=null;e.awareness.goal=null;e.awareness.memory=0;e.awareness.state="patrol";}
+    if(e.counterplay){e.counterplay.attack=null;e.counterplay.goal=null;e.counterplay.memory=0;e.counterplay.phase="idle";}
+    if(valid&&!hd.actors.includes(e))hd.actors.push(e);
+  }
+  const route=e.hidePass,shelter=valid?hd:{fx:route.fx,fz:route.fz};
+  if(!route.goal&&route.stage==="patrol"&&valid){
+    route.rest=Math.max(0,(route.rest||0)-dt);
+    if(route.rest<=0){route.goal=hidingDeparture(e,shelter,e.x,e.z,true);route.rest=2;}
+  }
+  if(!route.goal)return true;
+  if(Math.hypot(e.x-route.goal.x,e.z-route.goal.z)<.35){
+    if(route.stage==="pass"&&++route.index<route.points.length)route.goal=route.points[route.index];
+    else if(route.stage==="pass"){route.stage="depart";route.goal=route.away;}
+    else{route.stage="patrol";route.goal=null;route.rest=2;}
+    route.path=null;return true;
+  }
+  route.repath-=dt;
+  if(!route.path||route.repath<=0){route.path=hidingPath(e.x,e.z,route.goal.x,route.goal.z);route.repath=.6;}
+  if(!route.path){route.goal=hidingDeparture(e,shelter,e.x,e.z);route.stage="depart";return true;}
+  if(route.path.length>1&&Math.hypot(e.x-route.path[1][0]-.5,e.z-route.path[1][1]-.5)<.18)route.path.shift();
+  const next=route.path.length>1?{x:route.path[1][0]+.5,z:route.path[1][1]+.5}:route.goal;
+  const door=doorAtCell(Math.floor(next.x),Math.floor(next.z));
+  if(door&&!isDoorOpen(door)&&!door.isFront&&(!door.locked||state.inventory[door.keyId])&&Math.hypot(e.x-door.x,e.z-door.y)<1.6){state.doorsOpen[door.id]=true;playDoorCreak(door);}
+  const dx=next.x-e.x,dz=next.z-e.z,distance=Math.hypot(dx,dz),ox=e.x,oz=e.z;
+  if(distance>.01){const step=Math.min((hunter?1.5:1.35)*dt,distance);entityStep(e,dx/distance*step,dz/distance*step);e.facing=Math.atan2(dx,dz);}
+  route.step-=dt;
+  const moved=Math.hypot(e.x-ox,e.z-oz)>.001;route.stuck=moved?0:route.stuck+dt;
+  if(moved&&route.step<=0){route.step=.55;playCreatureStep(e.x,e.z);}
+  if(route.stuck>3){route.goal=hidingDeparture(e,shelter,e.x,e.z);route.stage="depart";route.path=null;route.stuck=0;}
+  return true;
+}
+
 function ensureBars() {
   if (barEl) return;
   hideEl = document.createElement("div");
-  hideEl.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:40;background:linear-gradient(to bottom,#000 0,#000 27%,rgba(0,0,0,0) 28%,rgba(0,0,0,0) 72%,#000 73%,#000 100%),repeating-linear-gradient(90deg,rgba(0,0,0,.55) 0 3px,rgba(0,0,0,0) 3px 11px);";
-  document.body.appendChild(hideEl);
-  barEl = document.createElement("div");
-  barEl.style.cssText = "position:fixed;left:50%;bottom:9%;width:160px;height:5px;margin-left:-80px;background:rgba(0,0,0,.55);border-radius:3px;pointer-events:none;display:none;z-index:41;";
-  barFill = document.createElement("div");
-  barFill.style.cssText = "height:100%;width:100%;border-radius:3px;background:#cfd3c9;";
-  barEl.appendChild(barFill);
-  document.body.appendChild(barEl);
+  hideEl.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:40;background:linear-gradient(#000 0 35%,transparent 35% 65%,#000 65% 100%),linear-gradient(90deg,#000 0 22%,transparent 22% 78%,#000 78% 100%);";
+  const frame = document.createElement("div"); frame.style.cssText = "position:absolute;left:22%;right:22%;top:35%;bottom:35%;border:10px solid #252a26;box-sizing:border-box;box-shadow:inset 0 0 18px #000;";
+  hideEl.appendChild(frame);
+  hideStatus = document.createElement("div"); hideStatus.style.cssText = "position:absolute;top:70%;left:15%;right:15%;text-align:center;color:#c8ccbc;font:14px 'Courier New',monospace;";
+  hideEl.appendChild(hideStatus); document.body.appendChild(hideEl);
+  barEl = document.createElement("div"); barEl.style.cssText = "position:fixed;left:50%;bottom:9%;width:160px;height:5px;margin-left:-80px;background:rgba(0,0,0,.55);border-radius:3px;pointer-events:none;display:none;z-index:41;";
+  barFill = document.createElement("div"); barFill.style.cssText = "height:100%;width:100%;border-radius:3px;background:#cfd3c9;"; barEl.appendChild(barFill); document.body.appendChild(barEl);
 }
 function updateBars(dt) {
-  loudT = Math.max(0, loudT - dt);
-  ensureBars();
-  if (state.phase !== "explore") { barEl.style.display = "none"; return; }
-  const v = state.hiding ? state.hiding.breath : stamina;
-  barEl.style.display = state.hiding || stamina < 0.995 ? "block" : "none";
-  barFill.style.width = Math.max(0, v * 100) + "%";
-  barFill.style.background = state.hiding ? "#7fa6d8" : exhausted ? "#c0443a" : "#cfd3c9";
+  loudT = Math.max(0, loudT - dt); ensureBars();
+  if (state.phase !== "explore" || state.hiding) { barEl.style.display = "none"; return; }
+  barEl.style.display = stamina < 0.995 ? "block" : "none"; barFill.style.width = Math.max(0, stamina * 100) + "%"; barFill.style.background = exhausted ? "#c0443a" : "#cfd3c9";
 }
 function enterHide(h) {
-  ensureBars();
-  const hunter = state.entity;
-  if (hunter && hunter.mode === "active" && hunterCanSee(hunter, yawObject.position.x, yawObject.position.z) && hasLineOfSight(hunter.x, hunter.z, h.x, h.y)) {
-    const a = hunter.awareness || resetHunterPerception(hunter);
-    if (!a.knownLocker || Math.hypot(a.knownLocker.x - h.x, a.knownLocker.z - h.y) > 0.25) { hunter.noticed = 0; hunter.search = 0; }
-    a.knownLocker = { x: h.x, z: h.y }; a.ignoreLocker = null;
-    rememberHunterGoal(hunter, h.x, h.y, "locker"); hunter.chase = 0;
-  }
-  emitHunterNoise(h.x, h.y, 3, "locker");
-  state.hiding = { fx: h.x, fz: h.y, yaw: h.yaw, breath: 1, held: false, locked: false, light: state.flashlightOn };
-  state.flashlightOn = false;
-  yawObject.position.set(h.lx, yawObject.position.y, h.ly);
-  yawObject.rotation.y = h.yaw;
-  stepZ = 0.75; // you step in from behind and settle
-  moveVX = moveVZ = 0;
-  hideEl.style.display = "block";
-  playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200, noLayers: true });
+  if (state.phase !== "explore" || state.transition || state.activeNpc || state.reach || state.flags.finale || !h.hide || h.disabled || Math.hypot(yawObject.position.x-h.x,yawObject.position.z-h.y)>1.6) return;
+  ensureBars(); hideHint();
+  state.hiding = { id:h.id, fx:h.x, fz:h.y, lx:h.lx, lz:h.ly, yaw:h.yaw, passPoints:h.passPoints || [], light:state.flashlightOn, heldItem:state.held, crouch:state.crouch, time:0, quiet:0, ready:false, actors:[], sndT:2 };
+  state.hideExitGrace = 0; state.flashlightOn = false; state.held = state.inventory.hands ? "hands" : null; state.swing = null; state.crouch = false; crouchK = 0;
+  yawObject.position.set(h.lx,EYE_HEIGHT,h.ly); yawObject.rotation.y=h.yaw; camera.rotation.set(0,0,0); camera.position.y=-0.1;
+  flashlightCurrentIntensity=0; flashlightLight.intensity=flashSpill.intensity=flashBounce.intensity=0; heldFlashlight.visible=heldAxe.visible=false;
+  state.hunterNoise=null; state.distract=null; moveVX=moveVZ=0; keys.clear(); hideEl.style.display="block";
+  if(state.entity?.awareness){forgetHunterGoal(state.entity);state.entity.hidePass=null;}
+  husks.forEach(e=>{e.hidePass=null;});
+  playDoorCreak({creak:.5,creakGain:.25,creakTone:1200,noLayers:true}); updateHiding(0);
 }
 function exitHide(silent) {
-  const hd = state.hiding;
-  if (!hd) return;
-  state.hiding = null;
-  hideEl.style.display = "none";
-  yawObject.position.set(hd.fx, yawObject.position.y, hd.fz);
-  stepZ = -0.55; // and out into the room
-  if (hd.light) state.flashlightOn = true;
-  if (!silent) playDoorCreak({ creak: 0.5, creakGain: 0.25, creakTone: 1200, noLayers: true });
+  const hd=state.hiding;if(!hd)return;
+  state.hiding=null;state.hideExitGrace=hd.ready?2.5:.75;hideEl.style.display="none";
+  yawObject.position.set(hd.fx,EYE_HEIGHT+floorHeight(hd.fx,hd.fz),hd.fz);yawObject.rotation.y=hd.yaw;camera.rotation.set(0,0,0);camera.position.y=0;
+  state.held=hd.heldItem&&state.inventory[hd.heldItem]?hd.heldItem:(state.inventory.hands?"hands":null);state.flashlightOn=!!hd.light;state.crouch=hd.crouch;
+  keys.clear();moveVX=moveVZ=0;stepZ=0;updateHeldFlashlight(0);
+  if(!silent)playDoorCreak({creak:.5,creakGain:.25,creakTone:1200,noLayers:true});
 }
 
 // ---- throwing a can: it clangs where it lands and whatever hunts you goes to look instead ----
@@ -9483,32 +9592,36 @@ function updateThrown(dt) {
   }
 }
 function updateHiding(dt) {
-  const hd = state.hiding;
-  if (!hd) return;
-  if (state.phase !== "explore") return;
-  const want = (keys.has("shift") || padSprint) && !hd.locked && hd.breath > 0.02;
-  if (want && !hd.held) playVoice("hold", 0.6, 0.5);
-  hd.held = want;
-  if (want) hd.breath = Math.max(0, hd.breath - dt * 0.2);
-  else hd.breath = Math.min(1, hd.breath + dt * 0.3);
-  if (hd.breath <= 0.02 && !hd.locked) { hd.locked = true; joltCamera(0.6); playVoice("gasp", 0.9, 1); loudT = Math.max(loudT, 0.6); emitHunterNoise(hd.fx, hd.fz, 5, "gasp"); } // forced to gasp
-  if (hd.locked && hd.breath > 0.4) hd.locked = false;
-  hd.sndT = (hd.sndT === undefined ? 1.2 : hd.sndT) - dt;
-  if (hd.sndT <= 0 && !hd.held) { // your own slow breathing, quickening as you recover from holding it
-    hd.sndT = 2.7 - (1 - hd.breath) * 1.5;
-    try { playHideBreath(1 - hd.breath); } catch (e) {}
-  }
+  if(state.phase!=="explore"&&state.phase!=="breaker")return;
+  state.hideExitGrace=Math.max(0,(state.hideExitGrace||0)-dt);
+  if(state.phase!=="explore")return;
+  const hd=state.hiding;if(!hd)return;
+  hd.time+=dt; yawObject.rotation.y=hd.yaw;camera.rotation.set(0,0,0);camera.position.y=-.1;
+  heldFlashlight.visible=heldAxe.visible=false;state.flashlightOn=false;
+  const actors=[...(state.entity.mode==="active"&&state.entity.level===levelOf(hd.fx)?[state.entity]:[]),...husks.filter(e=>e.mode==="awake"||e.mode==="waking")];
+  const near=actors.some(e=>levelOf(e.x)===levelOf(hd.fx)&&Math.hypot(e.x-hd.fx,e.z-hd.fz)<6);
+  hd.quiet=near?0:hd.quiet+dt;const wasReady=hd.ready;hd.ready=hd.time>=.8&&hd.quiet>=1.5;
+  if(hideStatus){hideStatus.style.display=state.settings.showPrompts?"block":"none";hideStatus.textContent=(hd.ready?"Clear — ":"Hidden — wait for the footsteps to move away. ")+ "["+kn("interact")+"] Leave";hideStatus.style.color=hd.ready?"#afc6a1":"#d1ccb6";hideEl.firstChild.style.borderColor=hd.ready?"#53644c":"#252a26";}
+  if(hd.ready&&!wasReady)try{playVoice("exhale",.25,1);}catch(e){}
+  hd.sndT-=dt;if(hd.sndT<=0){hd.sndT=3;try{playHideBreath(.1);}catch(e){}}
 }
 
 function addActivities() {
-  const lvl = levelOf(yawObject.position.x);
-  const M = (c, r, m) => new THREE.MeshStandardMaterial({ color: c, roughness: r, metalness: m });
-  const locker = (x, z, fx, fz) => { // a tall steel locker with vent slits
-    addBox(Math.abs(fx) > 0 ? 0.62 : 0.8, 2.0, Math.abs(fx) > 0 ? 0.8 : 0.62, x, 1.0, z, 0x3c4640);
-    for (let k = 0; k < 4; k++) addBox(Math.abs(fx) > 0 ? 0.02 : 0.4, 0.03, Math.abs(fx) > 0 ? 0.4 : 0.02, x + fx * 0.32, 1.6 + k * 0.06, z + fz * 0.32, 0x0a0c0b);
-    addBox(Math.abs(fx) > 0 ? 0.03 : 0.04, 0.12, Math.abs(fx) > 0 ? 0.04 : 0.03, x + fx * 0.33, 1.05, z + fz * 0.33 + (fx ? 0.25 : 0), 0x888a86);
-  };
-  HOTSPOTS.filter((h) => h.hide && levelOf(h.x) === lvl).forEach((h) => locker(h.lx, h.ly, h.yaw === -Math.PI / 2 ? 1 : 0, h.yaw === Math.PI ? 1 : 0));
+  const level=levelOf(yawObject.position.x),art=getHidingArt();
+  for(const h of HOTSPOTS.filter(h=>h.hide&&levelOf(h.hidePlan?h.hidePlan.x:h.x)===level)){
+    if(!placeHidingCover(h))continue;
+    const group=new THREE.Group();group.position.set(h.lx,0,h.ly);group.rotation.y=h.yaw+Math.PI;
+    const material=h.kind==="wardrobe"?art.wood:h.kind==="cupboard"?art.cupboard:art.metal;
+    const box=(x,y,z,w,ht,d,m=material)=>{const mesh=new THREE.Mesh(art.box,m);mesh.position.set(x,y,z);mesh.scale.set(w,ht,d);group.add(mesh);};
+    box(-.38,1,-.01,.04,2,.64);box(.38,1,-.01,.04,2,.64);box(0,1,-.31,.76,2,.035);box(0,2,-.01,.8,.045,.64);box(0,.04,-.01,.8,.08,.64);
+    box(0,.59,.315,.76,1.1,.035);box(0,1.79,.315,.76,.42,.035);
+    box(-.35,1.4,.315,.06,.38,.035);box(.35,1.4,.315,.06,.38,.035);
+    if(h.kind==="locker")for(const y of[1.24,1.34,1.46])box(0,y,.315,.64,.018,.04,art.dark);
+    else{box(0,.7,.34,.025,1.0,.02,art.dark);box(0,1.8,.34,.025,.36,.02,art.dark);}
+    box(.22,1.05,.36,.05,.16,.04,art.handle);
+    const label=new THREE.Mesh(art.plane,art.label);label.position.set(0,1.77,.338);label.scale.set(.33,.12,1);group.add(label);
+    group.traverse(o=>{o.userData.hidingCover=true;});worldGroup.add(group);
+  }
 }
 function updateInkDrips(dt) {
   if (state.phase !== "explore" || levelOf(yawObject.position.x) === 0 || isOutside()) return;
@@ -9990,6 +10103,7 @@ function updateFading(h, dt, dx, dz) {
   }
 }
 function resetHusk(h) {
+  h.hidePass = null;
   h.mode = "dormant"; h.mesh.visible = true;
   h.x = h.hx; h.z = h.hz; h.y = h.kind === "hang" ? 1.4 : 0.12;
   h.mesh.position.set(h.x, h.y, h.z); h.mesh.scale.set(1, h.kind === "crawl" ? 0.4 : 1, 1); h.mesh.rotation.set(0, 0, 0);
@@ -10025,7 +10139,7 @@ function updateHusks(dt) {
     const ud = m.userData;
     h.t += dt;
     if (h.mode === "fading") { updateFading(h, dt, p.x - h.x, p.z - h.z); return; }
-    if (h.v && h.v.form === "eyes" && (h.mode === "dormant" || h.mode === "awake")) { // look straight at it and it is gone
+    if (!state.hiding && h.v && h.v.form === "eyes" && (h.mode === "dormant" || h.mode === "awake")) { // look straight at it and it is gone
       const ex = h.x - p.x, ez = h.z - p.z, ed = Math.hypot(ex, ez) || 1, yw = yawObject.rotation.y;
       if ((-Math.sin(yw) * ex - Math.cos(yw) * ez) / ed > 0.93 && ed < 16 && hasLineOfSight(p.x, p.z, h.x, h.z)) {
         h.lookT = (h.lookT || 0) + dt;
@@ -10036,6 +10150,7 @@ function updateHusks(dt) {
     const dx = p.x - h.x, dz = p.z - h.z, d = Math.hypot(dx, dz);
     if (h.mode === "dead") return;
     if (h.mode === "dormant") {
+      if (state.hiding) return;
       if (h.kind === "hang") { m.position.y = h.y + Math.sin(h.t * 1.3) * 0.03; m.rotation.z = Math.sin(h.t * 0.9) * 0.05; }
       else m.position.y = 0.12 + Math.sin(h.t * 1.6) * 0.01; // breathing
       if (h.pop && awakeN < 2 && (state.flags.huskAlarm || (d < h.trig * noiseMul() && hasLineOfSight(p.x, p.z, h.x, h.z))) && sinceScare() > 6) wakeHusk(h);
@@ -10049,6 +10164,7 @@ function updateHusks(dt) {
       if (h.wake <= 0) { h.mode = "awake"; m.scale.y = 1; m.position.y = 0; h.y = 0; h.grace = 0.9; }
       return;
     }
+    if (movePastHiding(h, dt, false)) { animateCreature(ud, h.t, 1.8, 0.2, false); m.position.set(h.x, 0, h.z); m.rotation.y = h.facing || 0; return; }
     if (h.counterplay) { updateCounterplayHusk(h, dt); return; }
     // awake
     const los = d < 9 && hasLineOfSight(p.x, p.z, h.x, h.z);
