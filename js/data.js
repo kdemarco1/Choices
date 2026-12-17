@@ -237,7 +237,7 @@ const johnNote = (id, name, order, paper, sloppy, seed, spot) => {
   if (spot) Object.assign(it, { x: spot[0], y: spot[1], h: spot[2] || 0.02 }); else it.hidden = true;
   ITEMS.push(it);
 };
-johnNote("nSep2", "Sept 5", 0.5, "Sept 5\nMaria - if anything\nhappens to me, my key\nis yours. the thing we\ndiscussed is under my\nbed. don't let anyone\nelse in. - J", 0.15, 59);
+johnNote("nSep2", "Sept 5", 0.5, "Sept 5\nMaria - if anything\nhappens to me, my key\nis yours. the thing we\ndiscussed is under my\nbed. don't let anyone\nelse in. - J", 0.15, 59, [6.95, 0.34, 0.89]); // on Apartment 2's dresser, clear of the exit
 johnNote("nSep25", "Sept 25", 5, "Sept 25\npower cut again.\nthat is when it moves.\nin the dark it is {fast}\nin the light it only watches\nkeep the light on", 0.85, 65, [34.6, 10.4]);
 
 
@@ -269,7 +269,7 @@ const APT_SPOTS = [
 ];
 // What each spot holds: an item id, or null (empty, you only find that out by looking).
 const LOOT = {
-  apt2: { desk: "nSep2", bed: "johnKey" },
+  apt2: { bed: "johnKey" },
   apt3: { desk: "a3Photo", drawer: "a3Box" },
   john: { under: "jBatt" },
 };
@@ -286,7 +286,6 @@ APT_DEFS.forEach((a) => {
   });
 });
 HOTSPOTS.push({ id: "apt3_calendar", x: 11.2, y: 3.4, label: "Read Calendar", paper: { paper: "SEPTEMBER\n14  boiler man - no show\n20  plumber - left early\n28  {circled three times}\nit knocks three times.\nthen the lights go.\n{don't answer.}", sloppy: 0.5, seed: 92 } });
-HOTSPOTS.push({ id: "apt2_switch", x: 5.9, y: 3.6, label: "Flip Light Switch", lightSwitch: true });
 /* wall writing is scenery only now */ WALL_WRITING.slice(0, 0).forEach((w) => HOTSPOTS.push({ id: w.id, x: APT_DEFS.find((a) => a.id === w.apt).ox + w.rx + Math.sin(w.rot) * 0.9, y: w.rz + Math.cos(w.rot) * 0.9, label: w.label, paper: { paper: w.paper, sloppy: w.sloppy, seed: w.seed } }));
 
 // ---- second floor: a corridor of closed apartment doors. Rooms are 3 deep; v counts from the far wall. ----
@@ -427,3 +426,33 @@ const BASEMENT_ROUTE = {
   write("nestNote", "Sept 29\nThey were people once.\nI came for the breaker.\nI kept going for the voice.\nIt sounded like you.\nThe lift has a lower stop:\nB. The key is beside me.\nTake it back to the lift.\nIf you hear me below,\nmake sure it is {me}.");
   HOTSPOTS.push({ id: "basementRoute", x: 49.25, y: 1.9, label: "Read Maintenance Route", basementRoute: true });
 })();
+
+// Hiding cover sits beside escape routes, outside doorways and required item approaches.
+const HIDING_PLACES = [
+  { id: "locker0", kind: "locker", label: "Hide in Lobby Locker", x: 1.35, z: 12.25, yaw: -Math.PI / 2, zone: [1, 2.5, 11.6, 13] },
+  { id: "hallWardrobe", kind: "wardrobe", label: "Hide in Linen Wardrobe", x: 10.5, z: 8.65, yaw: 0, zone: [9.5, 12, 7.2, 9] },
+  { id: "room5Cupboard", kind: "cupboard", label: "Hide in Utility Cupboard", x: 16.35, z: 10.6, yaw: -Math.PI / 2, zone: [16, 19, 10, 13] },
+  { id: "stairLocker", kind: "locker", label: "Hide in Stairwell Locker", x: 19.2, z: 5.35, yaw: Math.PI, zone: [17, 20, 5, 8.8] },
+  { id: "locker1", kind: "cupboard", label: "Hide in Hall Cupboard", x: 36.5, z: 5.35, yaw: Math.PI, zone: [35.5, 38, 5, 7.8] },
+  { id: "upperWestWardrobe", kind: "wardrobe", label: "Hide in Landing Wardrobe", x: 26.5, z: 5.35, yaw: Math.PI, zone: [23, 28.8, 5, 8] },
+  { id: "upperMiddleLocker", kind: "locker", label: "Hide in Corridor Locker", x: 33.0, z: 7.65, yaw: 0, zone: [30.8, 37.8, 5, 8] },
+  { id: "upperEastCupboard", kind: "cupboard", label: "Hide in Service Cupboard", x: 42.5, z: 5.35, yaw: Math.PI, zone: [40, 45, 5, 8] },
+  { id: "intakeLocker", kind: "locker", label: "Hide in Intake Locker", x: 50.5, z: 1.35, yaw: Math.PI, zone: [47, 54, 1, 5] },
+  { id: "storesWardrobe", kind: "wardrobe", label: "Hide in Stores Cabinet", x: 48.1, z: 11.65, yaw: 0, zone: [47, 50, 8, 12] },
+  { id: "serviceLocker", kind: "locker", label: "Hide in Service-Walk Locker", x: 55.5, z: 5.35, yaw: Math.PI, zone: [54, 58, 5, 7] },
+  { id: "heatCupboard", kind: "cupboard", label: "Hide in Heat-Return Cupboard", x: 64.65, z: 8.65, yaw: Math.PI / 2, zone: [57, 65, 8, 12] },
+  { id: "purgeLocker", kind: "locker", label: "Hide in Purge Locker", x: 63.35, z: 1.5, yaw: -Math.PI / 2, zone: [63, 65, 1, 5] },
+];
+HIDING_PLACES.forEach(plan => {
+  const spot = HOTSPOTS.find(h => h.id === plan.id) || {};
+  if (!spot.id) HOTSPOTS.push(spot);
+  Object.assign(spot, { id: plan.id, label: plan.label, hide: true, hidePlan: plan, kind: plan.kind, lx: plan.x, ly: plan.z, yaw: plan.yaw, x: plan.x - Math.sin(plan.yaw) * 0.8, y: plan.z - Math.cos(plan.yaw) * 0.8 });
+});
+
+// The intake switch rings a bell elsewhere, beside the north wall of the intake.
+const SERVICE_BELL = {
+  id: "serviceBell", x: 52.25, y: 5.65, label: "Set Delayed Bell", serviceBell: true,
+  soundX: 52.5, soundZ: 2.5, range: 18, delay: 2.5, recovery: 24,
+};
+HOTSPOTS.push(SERVICE_BELL);
+const SERVICE_PATROL = [{ x: 54.5, z: 6.5 }, { x: 58.5, z: 5.5 }, { x: 61.5, z: 6.5 }];

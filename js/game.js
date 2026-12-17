@@ -892,11 +892,13 @@ function resetRun() {
   state.entity = { mode: "idle", timer: 0, x: 0, z: 0, beat: 0, dark: 0, path: null, repath: 0 };
   state.hunterNoise = null;
   state.distract = null;
+  state.serviceBell = null;
   entityGroup.scale.set(1, 1, 1);
   entityGroup.visible = false;
   clearScares();
   clearHusks();
   state.hiding = null; stamina = 1; exhausted = false; loudT = 0;
+  state.crouch = false; crouchK = 0;
   if (typeof resetDirector === "function") resetDirector();
   if (typeof hideEl !== "undefined" && hideEl) hideEl.style.display = "none";
   if (typeof vanishWatcher === "function") { vanishWatcher(true); watchers.cd = 14; }
@@ -986,6 +988,7 @@ const ACTIONS = [
   ["interact", "Interact", "e"],
   ["flash", "Flashlight", "f"],
   ["sprint", "Run", "shift"],
+  ["crouch", "Hold to crouch", "c"],
   ["inv", "Inventory", "tab"],
   ["switch", "Switch item", "capslock"],
   ["battery", "Change batteries", "r"],
@@ -1057,7 +1060,7 @@ loadSettings();
 
 // ---- gamepad: left stick moves, right stick looks, A interact, X flashlight, Y switch item,
 // triggers / L3 run, Select inventory, Start pause. A also presses the main button on menu screens.
-let padMoveX = 0, padMoveY = 0, padSprint = false;
+let padMoveX = 0, padMoveY = 0, padSprint = false, padCrouch = false;
 let padPrev = [];
 function padButtonEdge(i) {
   const gp = navigator.getGamepads && navigator.getGamepads()[0];
@@ -1069,7 +1072,7 @@ function padButtonEdge(i) {
 function pollGamepad(dt) {
   let gp = null;
   try { gp = (navigator.getGamepads && navigator.getGamepads()[0]) || null; } catch (e) {}
-  if (!gp) { padMoveX = padMoveY = 0; padSprint = false; return; }
+  if (!gp) { padMoveX = padMoveY = 0; padSprint = padCrouch = false; return; }
   const dz = (v) => (Math.abs(v) < 0.18 ? 0 : (v - Math.sign(v) * 0.18) / 0.82);
   const b = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
   const edge = (i) => { const now = b(i); const was = !!padPrev[i]; padPrev[i] = now; return now && !was; };
@@ -1080,6 +1083,7 @@ function pollGamepad(dt) {
     padMoveX = dz(gp.axes[0] || 0);
     padMoveY = -dz(gp.axes[1] || 0);
     padSprint = b(6) || b(7) || b(10);
+    padCrouch = b(11);
     const lx = dz(gp.axes[2] || 0), ly = dz(gp.axes[3] || 0);
     if (!state.hiding) {
       yawObject.rotation.y -= lx * 2.6 * state.settings.sens * dt;
@@ -1093,7 +1097,7 @@ function pollGamepad(dt) {
     if (press[9]) openPauseMenu();
   } else {
     padMoveX = padMoveY = 0;
-    padSprint = false;
+    padSprint = padCrouch = false;
     if (ph === "title" && press[0]) click("title-start-button");
     else if (ph === "story" && press[0]) document.getElementById("Story-screen").click();
     else if (ph === "paused" && (press[0] || press[9])) closePauseMenu();
@@ -5323,8 +5327,7 @@ function addLevels() {
   // basement (cols 46-69): boiler room, storage room, corridor blocked by rubble
   addBox(1.4, 0.8, 0.6, 50.5, 0.4, 1.5, 0x3a2a1c); // workbench
   addSolid(50.5, 1.5, 1.4, 0.6);
-  // The detailed boiler is drawn by the basement chapter; its original footprint stays solid.
-  addSolid(53.5, 5.1, 1.2, 1.2);
+  // The basement chapter places the boiler and its collider together.
   addBox(0.8, 0.5, 0.5, 50.5, 0.25, 9.4, 0x3a2a1c); // crate with the batteries on it
   addSolid(50.5, 9.4, 0.8, 0.5);
   addBox(0.7, 0.7, 0.7, 53.4, 0.35, 10.4, 0x2f2a22);
@@ -5861,11 +5864,14 @@ function addBasementChapter() {
   [art.blue, art.red, art.yellow].forEach((m, i) => pipe(59.4, 2.65 + i * 0.085, 5.3, 10.5, m));
   pipe(58.25, 2.62, 3.9, 3.0, art.blue, "z"); pipe(57.7, 2.62, 9.2, 5.5, art.red, "z"); pipe(64.3, 2.62, 3.5, 4, art.yellow, "z");
   [55.0, 59.5, 63.5].forEach(x => { box(x, 2.87, 5.6, 0.08, 0.26, 0.9, art.metal); box(x, 2.73, 5.6, 0.08, 0.06, 0.9, art.rust); });
-  const boiler = mesh(art.cylinder, art.rust, 53.5, 0.9, 5.1, 0.56, 1.7, 0.56);
-  pipe(53.5, 2.25, 5.1, 1.0, art.dark, "y", 0.15);
-  [0.27, 0.9, 1.53].forEach(y => { const ring = mesh(art.ring, art.metal, 53.5, y, 5.1, 0.57, 0.57, 0.57); ring.rotation.x = Math.PI / 2; });
-  box(53.5, 0.65, 5.67, 0.48, 0.35, 0.04, art.dark);
-  for (let i = 0; i < 5; i++) box(53.32 + i * 0.09, 0.65, 5.7, 0.025, 0.3, 0.02, art.brass);
+  // Leave a full walkable cell between the intake and the direct service route.
+  const boilerX = 53.5, boilerZ = 3.75;
+  mesh(art.cylinder, art.rust, boilerX, 0.9, boilerZ, 0.56, 1.7, 0.56);
+  pipe(boilerX, 2.25, boilerZ, 1.0, art.dark, "y", 0.15);
+  [0.27, 0.9, 1.53].forEach(y => { const ring = mesh(art.ring, art.metal, boilerX, y, boilerZ, 0.57, 0.57, 0.57); ring.rotation.x = Math.PI / 2; });
+  box(boilerX, 0.65, boilerZ + 0.57, 0.48, 0.35, 0.04, art.dark);
+  for (let i = 0; i < 5; i++) box(boilerX - 0.18 + i * 0.09, 0.65, boilerZ + 0.6, 0.025, 0.3, 0.02, art.brass);
+  addSolid(boilerX, boilerZ, 1.2, 1.2);
   [56.7, 60.2].forEach(x => {
     mesh(art.cylinder, art.metal, x, 0.7, 2.85, 0.26, 1.25, 0.26); const ring = mesh(art.ring, art.blue, x, 1.15, 3.12, 0.19, 0.19, 0.19); ring.rotation.z = Math.PI / 4;
     pipe(x, 1.65, 2.85, 1.0, art.blue, "y", 0.08); addSolid(x, 2.85, 0.65, 0.65);
@@ -5886,6 +5892,13 @@ function addBasementChapter() {
   sign("purge", "3 PURGE", "YELLOW LINE / ARCHIVE", "#c7ae62", 63.0, 2.15, 5.025, 0, 1.3);
   sign("archive", "ARCHIVE", "SERVICE ORDER: 1 > 2 > 3", "#c7ae62", 65.4, 2.35, 3.5, -Math.PI / 2, 1.0);
   sign("exitSpine", "< EXIT / STAIRS", "INTAKE VIA SERVICE WALK", "#86a18b", 61.7, 1.9, 5.025, 0, 1.65);
+  sign("walkShortcut", "< SERVICE WALK", "DIRECT TO PUMPS / HEAT", "#648dba", 53.2, 2.06, 5.975, Math.PI, 1.35);
+  sign("storesDetour", "STORES LOOP", "COVERED ROUTE TO HEAT", "#86a18b", 49.25, 2.12, 5.975, Math.PI, 1.45);
+  box(SERVICE_BELL.x, 1.24, 5.92, 0.28, 0.32, 0.12, art.metal);
+  box(SERVICE_BELL.x, 1.25, 5.84, 0.09, 0.08, 0.05, art.yellow);
+  sign("bellSwitch", "INTAKE BELL", "DELAYED RING", "#c7ae62", SERVICE_BELL.x, 1.66, 5.975, Math.PI, 0.9);
+  mesh(art.cylinder, art.brass, SERVICE_BELL.soundX, 2.48, SERVICE_BELL.soundZ, 0.16, 0.22, 0.16);
+  box(SERVICE_BELL.soundX, 2.76, SERVICE_BELL.soundZ, 0.05, 0.35, 0.05, art.metal);
   sign("exitStore", "EXIT / INTAKE", "NORTH VIA STORES", "#86a18b", 49.5, 2.1, 11.975, Math.PI, 1.5);
   sign("exitStair", "EXIT / STAIRS", "BACK TO LOBBY", "#86a18b", 48.0, 2.6, 5.95, Math.PI, 1.1);
   // The final recording and key share a work surface, so the revelation precedes the return trip.
@@ -6074,6 +6087,7 @@ function tryMovePlayer(dt) {
     moveVX = moveVZ = 0;
     return; // frozen mid-dialogue, or tucked into a locker
   }
+  state.crouch = state.phase === "explore" && (keys.has("c") || padCrouch);
 
   let forwardInput = 0;
   if (keys.has("w") || keys.has("arrowup")) forwardInput += 1;
@@ -6771,6 +6785,7 @@ function nearestInteractable() {
   HOTSPOTS.forEach((h) => {
     if (h.hide && h.disabled) return;
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
+    if (h.serviceBell && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
@@ -6789,6 +6804,13 @@ function nearestInteractable() {
       }
       if (h.lever !== undefined) label = (state.flags.leverSeq || []).includes(h.lever) ? "" : (state.flags.leverFit || []).includes(h.lever) ? h.label : (spareHandles() > 0 ? "Fit Handle" : "Bare Lever");
       if (h.hide) label = h.label || "Hide";
+      if (h.serviceBell) {
+        const status = serviceBellStatus();
+        if (status) {
+          if (d < searchedDist) { searchedDist = d; searchedTarget = { type: "hotspot", id: h.id, label: status, status: true }; }
+          return;
+        }
+      }
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
       if (h.elevatorDown && state.inventory.elevKey) label = "Use Elevator Key";
       if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
@@ -7101,6 +7123,7 @@ function handleInteract(pre) {
     }
   } else if (target.type === "hotspot") {
     const h = HOTSPOTS.find((x) => x.id === target.id);
+    if (h.serviceBell) { armServiceBell(); return; }
     if (h.lever !== undefined) {
       pullLever(h);
       return;
@@ -7646,7 +7669,7 @@ window.addEventListener("keydown", (e) => {
     cycleHeld();
     return;
   }
-  if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d", "shift"].includes(key)) {
+  if (["arrowup", "arrowdown", "arrowleft", "arrowright", "w", "a", "s", "d", "shift", "c"].includes(key)) {
     e.preventDefault();
     keys.add(key);
   }
@@ -8344,6 +8367,33 @@ function hunterHears(e, x, z, range) {
   const reach = hasLineOfSight(e.x, e.z, x, z) ? range : range * 0.6;
   return Math.hypot(x - e.x, z - e.z) < reach;
 }
+function serviceBellStatus() {
+  if (!state.flags.powerOn) return "Intake bell has no power";
+  const bell = state.serviceBell;
+  if (!bell) return "";
+  return bell.elapsed < SERVICE_BELL.delay ? "Bell armed. Move before it rings." : "Intake bell resetting";
+}
+function armServiceBell() {
+  const p = yawObject.position;
+  if (state.hiding || serviceBellStatus() || Math.hypot(p.x - SERVICE_BELL.x, p.z - SERVICE_BELL.y) >= 1.4
+    || !hasLineOfSight(p.x, p.z, SERVICE_BELL.x, SERVICE_BELL.y)) return;
+  state.serviceBell = { elapsed: 0 };
+  playClick();
+}
+function updateServiceBell(dt) {
+  const bell = state.serviceBell, p = yawObject.position;
+  if (!bell || state.phase !== "explore" || state.transition || levelOf(p.x) !== 2 || p.z >= 13) return;
+  const previous = bell.elapsed;
+  bell.elapsed += dt;
+  for (const time of [SERVICE_BELL.delay, SERVICE_BELL.delay + 0.7, SERVICE_BELL.delay + 1.4]) {
+    if (previous < time && bell.elapsed >= time) playCanHit(SERVICE_BELL.soundX, SERVICE_BELL.soundZ, 0.8);
+  }
+  if (bell.elapsed >= SERVICE_BELL.recovery) state.serviceBell = null;
+}
+function activeServiceBell() {
+  const bell = state.serviceBell;
+  return bell && bell.elapsed >= SERVICE_BELL.delay && bell.elapsed < SERVICE_BELL.delay + 5 ? bell : null;
+}
 function emitHunterNoise(x, z, range, kind) {
   state.hunterNoise = { x, z, range, kind, t: 1 };
 }
@@ -8411,6 +8461,12 @@ function updateHunterPerception(e, dt, inBeam, breaking) {
   if (!a.knownLocker && can && can.t > 6.5 && a.heardCan !== can && hunterHears(e, can.x, can.z, 14)) {
     a.heardCan = can;
     rememberHunterGoal(e, can.x, can.z, "can"); e.chase = 0;
+    return a;
+  }
+  const bell = state.serviceBell && activeServiceBell();
+  if (bell && a.heardBell !== bell && hunterHears(e, SERVICE_BELL.soundX, SERVICE_BELL.soundZ, SERVICE_BELL.range)) {
+    a.heardBell = bell;
+    rememberHunterGoal(e, SERVICE_BELL.soundX, SERVICE_BELL.soundZ, "bell"); e.chase = 0;
     return a;
   }
   if (a.goal && !["patrol", "search"].includes(a.goal.kind) && a.memory <= 0) forgetHunterGoal(e);
@@ -9707,11 +9763,29 @@ function animateHuskCounterplay(h, moving) {
   } else if (phase === "recover") u.body.rotation.x = 0.38 * Math.min(1, c.timer / 0.4);
   h.mesh.position.set(h.x, 0, h.z);
 }
+function servicePatrolActive() {
+  return state.flags.powerOn && state.inventory.handle1 && !state.flags.gateOpen && yawObject.position.z < 13;
+}
+function servicePatrolTarget(h, dt) {
+  const patrol = h.servicePatrol || (h.servicePatrol = { index: 0, wait: 0 });
+  patrol.wait = Math.max(0, patrol.wait - dt);
+  if (patrol.wait > 0) return null;
+  const goal = SERVICE_PATROL[patrol.index];
+  if (Math.hypot(goal.x - h.x, goal.z - h.z) > 0.4) return goal;
+  patrol.index = (patrol.index + 1) % SERVICE_PATROL.length;
+  patrol.wait = 1.4;
+  h.path = null;
+  return null;
+}
 function updateCounterplayHusk(h, dt) {
   const c = h.counterplay, p = yawObject.position;
   if (state.phase !== "explore" || state.transition || state.activeNpc || state.flags.tut === "open" || state.flags.finale || levelOf(p.x) !== levelOf(h.x)) return;
   const dx = p.x - h.x, dz = p.z - h.z, d = Math.hypot(dx, dz);
-  const seen = !state.hiding && d < 8 && hasLineOfSight(h.x, h.z, p.x, p.z);
+  const patrolling = servicePatrolActive();
+  const ahead = h.mesh.rotation.y;
+  const inView = !patrolling || c.sawPlayer || d < 2.2
+    || (d < (state.crouch ? 3.4 : 7) && (Math.sin(ahead) * dx + Math.cos(ahead) * dz) > d * 0.35);
+  const seen = !state.hiding && d < 8 && inView && hasLineOfSight(h.x, h.z, p.x, p.z);
   const beam = entityInBeam(h);
   c.cooldown = Math.max(0, c.cooldown - dt);
   if (beam && c.phase !== "light" && c.phase !== "axe") huskCounterplayPhase(h, "light", HUSK_COUNTERPLAY.light);
@@ -9739,7 +9813,7 @@ function updateCounterplayHusk(h, dt) {
   }
   c.memory = Math.max(0, c.memory - dt);
   if (seen) {
-    c.goal = { x: p.x, z: p.z }; c.memory = HUSK_COUNTERPLAY.memory;
+    c.goal = { x: p.x, z: p.z }; c.memory = HUSK_COUNTERPLAY.memory; c.bellGoal = false;
     if (c.phase !== "windup") c.phase = "hunt";
   } else {
     if (c.sawPlayer || c.phase === "windup") huskCounterplayPhase(h, "search");
@@ -9747,12 +9821,24 @@ function updateCounterplayHusk(h, dt) {
     let heard = null;
     if (noise && noise.t > 0 && c.heardNoise !== noise && huskCounterplayHears(h, noise.x, noise.z, noise.range)) { c.heardNoise = noise; heard = noise; }
     else if (can && can.t > 6.5 && c.heardCan !== can && huskCounterplayHears(h, can.x, can.z, 14)) { c.heardCan = can; heard = can; }
-    else if (sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && huskCounterplayHears(h, p.x, p.z, 8)) heard = { x: p.x, z: p.z };
-    if (heard) { c.goal = { x: heard.x, z: heard.z }; c.memory = HUSK_COUNTERPLAY.memory; c.phase = "search"; h.path = null; }
+    else if (!state.crouch && sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && huskCounterplayHears(h, p.x, p.z, 8)) heard = { x: p.x, z: p.z };
+    const bell = state.serviceBell && activeServiceBell();
+    const heardBell = !heard && bell && c.heardBell !== bell && huskCounterplayHears(h, SERVICE_BELL.soundX, SERVICE_BELL.soundZ, SERVICE_BELL.range);
+    if (heardBell) {
+      c.heardBell = bell;
+      heard = { x: SERVICE_BELL.soundX, z: SERVICE_BELL.soundZ };
+    }
+    if (heard) {
+      c.goal = { x: heard.x, z: heard.z };
+      c.bellGoal = !!heardBell;
+      c.memory = heardBell ? 14 : HUSK_COUNTERPLAY.memory;
+      c.phase = "search";
+      h.path = null;
+    }
   }
   if (c.sawPlayer && !seen) playHuskCue(h, "listen");
   c.sawPlayer = seen;
-  if (!c.memory && c.goal) { c.goal = null; huskCounterplayPhase(h, "listen", 1.8); }
+  if (!c.memory && c.goal) { c.goal = null; c.bellGoal = false; huskCounterplayPhase(h, "listen", 1.8); }
   if (c.phase === "windup") {
     c.timer -= dt;
     if (c.timer <= 0) huskCounterplayPhase(h, "lunge", HUSK_COUNTERPLAY.lunge);
@@ -9767,24 +9853,34 @@ function updateCounterplayHusk(h, dt) {
     return;
   }
   let moved = false;
-  if (c.goal) {
+  const target = c.goal || (patrolling && c.phase !== "listen" ? servicePatrolTarget(h, dt) : null);
+  if (target) {
     h.repath -= dt;
-    if (h.repath <= 0 || !h.path) { h.path = entityPath(h.x, h.z, c.goal.x, c.goal.z); h.repath = 0.3; }
+    if (h.repath <= 0 || !h.path) { h.path = entityPath(h.x, h.z, target.x, target.z); h.repath = 0.3; }
     let tx = h.x, tz = h.z;
     if (h.path && h.path.length > 1) { tx = h.path[1][0] + 0.5; tz = h.path[1][1] + 0.5; }
-    if (Math.hypot(c.goal.x - h.x, c.goal.z - h.z) < 1.2 && hasLineOfSight(h.x, h.z, c.goal.x, c.goal.z)) { tx = c.goal.x; tz = c.goal.z; }
+    if (Math.hypot(target.x - h.x, target.z - h.z) < 1.2 && hasLineOfSight(h.x, h.z, target.x, target.z)) { tx = target.x; tz = target.z; }
     const mx = tx - h.x, mz = tz - h.z, md = Math.hypot(mx, mz);
     if (md > 0.15) {
-      const step = Math.min((seen ? 1.65 : 1.0) * dt, md), ox = h.x, oz = h.z;
+      const speed = seen ? 1.65 : c.goal && c.bellGoal ? 1.5 : 1.0;
+      const step = Math.min(speed * dt, md), ox = h.x, oz = h.z;
       entityStep(h, mx / md * step, mz / md * step); moved = Math.hypot(h.x - ox, h.z - oz) > 0.001;
       h.mesh.rotation.y = Math.atan2(mx, mz);
-    } else if (!seen && Math.hypot(c.goal.x - h.x, c.goal.z - h.z) < 0.4) { c.goal = null; c.memory = 0; huskCounterplayPhase(h, "listen", 1.8); }
+    } else if (!seen && c.goal && Math.hypot(target.x - h.x, target.z - h.z) < 0.4) {
+      const listenTime = c.bellGoal ? 4 : 1.8;
+      c.goal = null; c.memory = 0; c.bellGoal = false;
+      huskCounterplayPhase(h, "listen", listenTime);
+    }
   } else if (c.phase === "listen") {
     c.timer -= dt;
     if (c.timer <= 0) c.phase = "idle";
   }
   c.footstep -= dt;
-  if (moved && c.footstep <= 0) { c.footstep = 0.65; playHuskCue(h, "step"); }
+  if (moved && c.footstep <= 0) {
+    c.footstep = 0.65;
+    if (patrolling || c.bellGoal) playCreatureStep(h.x, h.z);
+    else playHuskCue(h, "step");
+  }
   animateHuskCounterplay(h, moved);
   if (seen) { entityTension = Math.max(entityTension, 0.65 * (1 - Math.min(1, d / 8))); }
 }
@@ -10103,6 +10199,7 @@ function updateFading(h, dt, dx, dz) {
   }
 }
 function resetHusk(h) {
+  h.servicePatrol = null;
   h.hidePass = null;
   h.mode = "dormant"; h.mesh.visible = true;
   h.x = h.hx; h.z = h.hz; h.y = h.kind === "hang" ? 1.4 : 0.12;
@@ -10151,6 +10248,12 @@ function updateHusks(dt) {
     if (h.mode === "dead") return;
     if (h.mode === "dormant") {
       if (state.hiding) return;
+      if (h.counterplay && servicePatrolActive() && d < 12) {
+        h.mode = "waking";
+        h.wake = 0.9;
+        playCreatureStep(h.x, h.z);
+        return;
+      }
       if (h.kind === "hang") { m.position.y = h.y + Math.sin(h.t * 1.3) * 0.03; m.rotation.z = Math.sin(h.t * 0.9) * 0.05; }
       else m.position.y = 0.12 + Math.sin(h.t * 1.6) * 0.01; // breathing
       if (h.pop && awakeN < 2 && (state.flags.huskAlarm || (d < h.trig * noiseMul() && hasLineOfSight(p.x, p.z, h.x, h.z))) && sinceScare() > 6) wakeHusk(h);
@@ -10293,6 +10396,7 @@ function gameLoop() {
   tryMovePlayer(dt);
   checkJohnRoom();
   updateStory(dt);
+  updateServiceBell(dt);
   updateEntity(dt);
   updateOptionalSupplies(dt);
   updateHusks(dt);
