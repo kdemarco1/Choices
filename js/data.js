@@ -490,6 +490,8 @@ ITEMS.push({ id: "groundServiceTin", name: "Tin Can", can: true, x: 12.32, y: 10
 const CAPTIVITY = {
   start: { x: 2.25, y: 2.72, yaw: -0.85 },
   exit: { x: 1.55, z: 3.72 },
+  locker: { id: "storageLocker", x: 1.47, y: 2.08, lx: 1.47, ly: 1.48, yaw: Math.PI },
+  alarm: { id: "storageAlarm", x: 3.60, y: 2.84 },
   returnTo: { x: 8.55, y: 10.35, yaw: 0 },
 };
 for (let row = 1; row < 4; row++) {
@@ -508,7 +510,11 @@ ITEMS.push({ id: "storageKey", name: "Storage Key", key: true, hidden: true });
 note("tenantStatement", "Tenant's Statement", "I heard a boot drag.\nThen three knocks.\nHe knew my name.\nI slid the spare key\ninto my coat pocket.\nIf you get out, tell\nsomeone we were here.", 0.6, 173);
 note("maintenanceSlip", "Maintenance Slip", "The last breaker trip\nwas done by hand.\nI saw the marks on\nthe switch cover.\nSomeone wants the\nhallway dark.", 0.45, 184);
 note("elevatorRecord", "Elevator Log", "The service lift ran\nafter the power cut.\nThe regular buttons\nwere dead. One key\nstill takes it to B.\nIts tag was signed out\nto Unit 4.", 0.3, 192);
-note("storageNote", "Storage Room Note", "He leaves after the\nthird knock.\nI kept the spare key\nin my inside pocket.\nDoor goes straight\nback to reception.", 0.8, 213);
+note("storageNote", "Storage Room Note", "When the boots stop,\nhide in the locker.\nThe wind-up alarm\nrings into the service\npassage. He'll go check.\nSpare key in my pocket.\nDoor leads to reception.", 0.8, 213);
 VICTIMS.forEach((victim) => HOTSPOTS.push({ ...victim, victim: true, label: "Search body" }));
-HOTSPOTS.push({ id: "storageExit", x: CAPTIVITY.exit.x, y: CAPTIVITY.exit.z, label: "Unlock Storage Door", storageExit: true });
+HOTSPOTS.push(
+  { id: "storageExit", x: CAPTIVITY.exit.x, y: CAPTIVITY.exit.z, label: "Check Storage Door", storageExit: true },
+  { ...CAPTIVITY.locker, kind: "locker", label: "Hide in Locker", storageCover: true },
+  { ...CAPTIVITY.alarm, label: "Set Wind-Up Alarm", storageAlarm: true },
+);
 HOTSPOTS.push({ id: "finalGateLever", x: 53.6, y: 15.55, label: "Pull Security Gate Lever", finalGateLever: true });

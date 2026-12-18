@@ -1079,7 +1079,7 @@ function restoreRun(save) {
     return h;
   });
   if (state.inventory.elevKey && !state.flags.grinner && !state.flags.finale) afterGameplay(spawnGrinner, 1200);
-  const h = save.hiding && HOTSPOTS.find((spot) => spot.id === save.hiding.id && spot.hide && !spot.disabled);
+  const h = save.hiding && HOTSPOTS.find((spot) => spot.id === save.hiding.id && (spot.hide || spot.storageCover) && !spot.disabled);
   if (save.hiding) {
     state.held = save.hiding.heldItem;
     state.flashlightOn = save.hiding.light;
@@ -2917,6 +2917,7 @@ function disposeWorld() {
 
 const victimModels = new Map();
 let bloodSpillTexture;
+let storageSet = null;
 
 function inStorageRoom(x, z) {
   return x >= 1 && x < 4 && z >= 1 && z < 4;
@@ -2997,22 +2998,48 @@ function makeVictim(victim) {
 }
 
 function addCrimeScenes() {
-  const level = levelOf(yawObject.position.x);
+  const p = yawObject.position, level = levelOf(p.x), storage = inStorageRoom(p.x, p.z);
+  storageSet = null;
   for (const victim of VICTIMS) {
     if (levelOf(victim.x) !== level) continue;
+    if (victim.id === "storageVictim" && !storage) continue;
     if (!victimModels.has(victim.id)) victimModels.set(victim.id, makeVictim(victim));
     worldGroup.add(victimModels.get(victim.id));
   }
-  if (level !== 0) return;
-  // An inset steel door and furniture mark the storage room. The exit leads back to reception.
-  addBox(0.9, 2.15, 0.075, CAPTIVITY.exit.x, 1.08, 3.95, 0x353d38);
-  addBox(0.14, 0.06, 0.08, CAPTIVITY.exit.x + 0.25, 0.97, 3.89, 0x909087);
+  if (!storage) return;
+
+  const hinge = new THREE.Group();
+  hinge.position.set(CAPTIVITY.exit.x - 0.45, 0, 3.94);
+  const door = addBox(0.9, 2.11, 0.075, 0.45, 1.10, 0, 0x353d38);
+  const handle = addBox(0.14, 0.06, 0.08, 0.7, 0.97, -0.048, 0x909087);
+  hinge.add(door, handle);
+  worldGroup.add(hinge);
+  const doorLight = new THREE.PointLight(0xe7a453, 1.9, 2.7, 2);
+  doorLight.position.set(CAPTIVITY.exit.x, 0.10, 3.77);
+  worldGroup.add(doorLight);
+
+  const alarm = CAPTIVITY.alarm;
+  addBox(0.48, 0.10, 0.61, alarm.x + 0.08, 0.78, alarm.y, 0x413a33);
+  addBox(0.07, 0.72, 0.07, alarm.x + 0.25, 0.37, alarm.y - 0.24, 0x48413a);
+  const casing = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.095, 20),
+    new THREE.MeshStandardMaterial({ color: 0x705041, roughness: 0.68 }));
+  casing.rotation.z = Math.PI / 2;
+  casing.position.set(alarm.x, 0.94, alarm.y);
+  worldGroup.add(casing);
+  const dial = new THREE.Mesh(new THREE.CircleGeometry(0.088, 18),
+    new THREE.MeshBasicMaterial({ color: 0xc6a77a }));
+  dial.rotation.y = -Math.PI / 2;
+  dial.position.set(alarm.x - 0.05, 0.94, alarm.y);
+  worldGroup.add(dial);
+  addBox(0.017, 0.082, 0.016, alarm.x - 0.054, 0.962, alarm.y, 0x352a21);
+
   addBox(0.41, 0.08, 0.4, 2.25, 0.45, 2.87, 0x50362a);
   addBox(0.4, 0.65, 0.08, 2.25, 0.76, 3.06, 0x50362a);
   for (const x of [2.1, 2.4]) for (const z of [2.72, 3.01]) addBox(0.06, 0.45, 0.06, x, 0.225, z, 0x32271e);
-  const light = new THREE.PointLight(0xc18a57, 13, 6, 2);
+  const light = new THREE.PointLight(0xc18a57, 9, 5, 2);
   light.position.set(2.43, 2.25, 2.2);
   worldGroup.add(light);
+  storageSet = { hinge, doorLight, light, dial };
 }
 
 function buildWorld() {
@@ -3891,6 +3918,7 @@ function updateMusic(dt) {
   const lvl = levelOf(yawObject.position.x);
   const dark = !state.flags.powerOn || lvl === 2 ? 1 : 0.55;
   updateThreatMusic(dt, tension);
+  if (inStorageRoom(yawObject.position.x, yawObject.position.z)) return; // keep the footsteps and alarm readable
   // music box notes, sparser when it's quiet and busier as the thing closes in
   musicTimer -= dt;
   if (musicTimer <= 0) {
@@ -7297,6 +7325,7 @@ function nearestInteractable() {
   if (focusedDoor) return focusedDoor;
   const px = yawObject.position.x;
   const py = yawObject.position.z; // grid "y" is world Z
+  const inStorage = inStorageRoom(px, py);
   let closest = null;
   let closestDist = INTERACT_DIST;
   let searchedTarget = null, searchedDist = 1.4;
@@ -7337,6 +7366,7 @@ function nearestInteractable() {
   });
   HOTSPOTS.forEach((h) => {
     if (h.hide && h.disabled) return;
+    if ((h.storageCover || h.storageAlarm || h.storageExit) && !inStorage) return;
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.serviceBell && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.upstairsTv && (!inUpstairsTvRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
@@ -7368,7 +7398,10 @@ function nearestInteractable() {
       }
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
       if (h.elevatorDown && state.inventory.elevKey) label = "Use Elevator Key";
-      if (h.storageExit && state.inventory.storageKey) label = "Escape to Reception";
+      if (h.storageExit && state.inventory.storageKey) {
+        label = storageExitIsClear() ? "Unlock Door and Escape" : "Listen at the Door";
+      }
+      if (h.storageAlarm && state.flags.storagePatrol?.ringIn > 0) label = "Alarm Is Winding Down";
       if (h.finalGateLever && state.flags.finaleWon) label = "";
       if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
       // A hotspot with no prompt (already searched, used, pulled, or not ready) must not hide a door or a locker
@@ -7695,10 +7728,13 @@ function handleInteract(pre) {
   } else if (target.type === "hotspot") {
     const h = HOTSPOTS.find((x) => x.id === target.id);
     if (h.finalGateLever) { pullFinalGate(); return; }
+    if (h.storageAlarm) { armStorageAlarm(); return; }
     if (h.storageExit) {
       if (!state.inventory.storageKey) showMessage("Locked. Search the body for a key.");
-      else if (state.flags.capturePhase === "free") {
+      else if (!storageExitIsClear()) showMessage("He's still out there. Hide or use the alarm.");
+      else {
         state.flags.capturePhase = "escaped";
+        delete state.flags.storagePatrol;
         closeCaptivityThreat();
         playClick();
         startTransition(CAPTIVITY.returnTo);
@@ -7711,7 +7747,7 @@ function handleInteract(pre) {
       pullLever(h);
       return;
     }
-    if (h.hide) { enterHide(h); return; }
+    if (h.hide || h.storageCover) { enterHide(h); return; }
     if (h.id === "boards") {
       if (state.held === "axe") {
         state.flags.boardsChopped = true;
@@ -8190,6 +8226,7 @@ function beginCaptivity() {
   const p = yawObject.position;
   state.flags.capturePhase = "bound";
   state.flags.chairMoves = 0;
+  delete state.flags.storagePatrol;
   state.reach = null;
   state.swing = null;
   closeCaptivityThreat();
@@ -8213,16 +8250,118 @@ function rockCaptivityChair() {
     return;
   }
   state.flags.capturePhase = "free";
-  say("I'm loose. The person by the wall might have a key.", 3000);
+  startStoragePatrol("I'm loose. Search the body. There's a locker and an alarm.");
   saveRun();
 }
+
+const STORAGE_APPROACH_SECONDS = 8.5;
+const STORAGE_SEARCH_SECONDS = 4.3;
+const STORAGE_CLEAR_SECONDS = 13;
+
+function startStoragePatrol(message) {
+  state.flags.storagePatrol = { stage: "approach", left: STORAGE_APPROACH_SECONDS, nextStep: 0, exposure: 0, ringIn: 0, diverted: false, warned: false };
+  if (message) say(message, 3200);
+  return state.flags.storagePatrol;
+}
+
+function storageExitIsClear() {
+  return state.flags.capturePhase === "free" && state.flags.storagePatrol?.stage === "clear";
+}
+
+function armStorageAlarm() {
+  if (state.flags.capturePhase !== "free") return;
+  const patrol = state.flags.storagePatrol || startStoragePatrol();
+  if (patrol.ringIn > 0) return;
+  if (patrol.stage === "clear") {
+    showMessage("The passage is clear. Time to go.");
+    return;
+  }
+  patrol.ringIn = 2.3;
+  playClick();
+  say("It'll ring in the side passage. Get to the door.", 2400);
+}
+
+function clearStoragePassage(patrol, diverted) {
+  patrol.stage = "clear";
+  patrol.left = STORAGE_CLEAR_SECONDS;
+  patrol.nextStep = 0;
+  patrol.exposure = 0;
+  patrol.ringIn = 0;
+  patrol.diverted = diverted;
+  say(diverted ? "The alarm drew him away. Get out." : "His footsteps are fading. Get out while it's clear.", 3200);
+}
+
+function updateStoragePatrol(dt) {
+  if (state.phase !== "explore" || state.transition || !inStorageRoom(yawObject.position.x, yawObject.position.z)) return;
+  if (state.flags.capturePhase !== "free") return;
+  let patrol = state.flags.storagePatrol || startStoragePatrol("Find the key. Use the locker or the alarm when the footsteps return.");
+
+  patrol.left -= dt;
+  if (patrol.ringIn > 0) {
+    patrol.ringIn = Math.max(0, patrol.ringIn - dt);
+    if (patrol.ringIn === 0) {
+      playCanRoll(3.9, 5.0);
+      clearStoragePassage(patrol, true);
+    }
+  }
+  if (patrol.stage === "approach" && patrol.left <= 0) {
+    Object.assign(patrol, { stage: "search", left: STORAGE_SEARCH_SECONDS, nextStep: 0, exposure: 0 });
+    playDoorCreak({ creak: 0.4, creakGain: 0.7, creakTone: 1050, noLayers: true });
+    say("The handle is turning.", 1800);
+  }
+  if (patrol.stage === "search") {
+    patrol.exposure = state.hiding ? 0 : patrol.exposure + dt;
+    if (patrol.exposure >= 2.35) {
+      startStoragePatrol(state.inventory.storageKey ? "He found me. I still have the key." : "He found me. I need the locker or the alarm.");
+      clearMenuMovement();
+      state.swing = null;
+      playBang();
+      joltCamera(1.0);
+      startTransition(CAPTIVITY.start);
+      return;
+    }
+    if (patrol.left <= 0) clearStoragePassage(patrol, false);
+  } else if (patrol.stage === "clear" && patrol.left <= 0) {
+    patrol = startStoragePatrol("Footsteps again. He's coming back.");
+    patrol.warned = true;
+  }
+  if (patrol.stage === "approach" && patrol.left <= 4 && !patrol.warned) {
+    patrol.warned = true;
+    say("Boots in the passage. Hide or set the alarm.", 3000);
+  }
+
+  patrol.nextStep -= dt;
+  if (patrol.nextStep <= 0) {
+    const exit = CAPTIVITY.exit;
+    if (patrol.stage === "approach") {
+      playHumanStep(exit.x, exit.z + 0.48 + patrol.left * 0.51, 1.25);
+      patrol.nextStep = 0.59;
+    } else if (patrol.stage === "search") {
+      playHumanStep(exit.x + Math.sin(patrol.left * 1.4) * 0.55, exit.z + 0.35, 1.35);
+      patrol.nextStep = 0.84;
+    } else {
+      const timeAway = STORAGE_CLEAR_SECONDS - patrol.left;
+      if (timeAway < 3) playHumanStep(exit.x + (patrol.diverted ? timeAway * 0.8 : 0), exit.z + 0.55 + timeAway * 1.45, 1.0);
+      patrol.nextStep = 0.62;
+    }
+  }
+
+  const searching = patrol.stage === "search";
+  entityTension = searching ? 0.6 : patrol.stage === "approach" ? 0.35 * (1 - patrol.left / STORAGE_APPROACH_SECONDS) : 0;
+  setFear(entityTension * (state.hiding ? 0.22 : 0.6));
+  if (storageSet) {
+    const gap = searching ? 0.12 + 0.065 * Math.sin(patrol.left * 3.6) : 0;
+    storageSet.hinge.rotation.y += (gap - storageSet.hinge.rotation.y) * Math.min(1, dt * 9);
+    storageSet.doorLight.intensity = searching ? 0.24 + 0.14 * Math.sin(patrol.left * 3.6) : 1.9;
+    storageSet.light.intensity = searching ? 6.6 : 9;
+    storageSet.dial.material.color.setHex(patrol.ringIn > 0 ? 0xdc8960 : 0xc6a77a);
+  }
+}
+
 function updateStory(dt) {
   if (state.phase !== "explore" || state.transition || state.hiding) return;
   const p = yawObject.position;
-  if (inStorageRoom(p.x, p.z)) {
-    if (state.flags.capturePhase === "free") hintOnce("storageExit", "Search the body, then unlock the storage door.");
-    return;
-  }
+  if (inStorageRoom(p.x, p.z)) return;
   if (!state.flags.capturePhase && state.inventory.johnKey && p.x >= 5 && p.x < 8.1 && p.z >= 5.05 && p.z < 7.1) {
     beginCaptivity();
     return;
@@ -8249,7 +8388,9 @@ function updateStory(dt) {
 function currentGoal() {
   const f = state.flags, inv = state.inventory, ar = f.arrived || {};
   if (f.capturePhase === "bound") return "Rock the chair to get loose.";
-  if (f.capturePhase === "free") return "Search the body for a key and unlock the storage door.";
+  if (f.capturePhase === "free") return inv.storageKey
+    ? "Hide or use the wind-up alarm. Unlock the door once his footsteps move away."
+    : "Search the body for the key. Use the locker or alarm when the footsteps return.";
   if (f.finaleWon) return "Return to the elevator.";
   if (f.finale) return "Cross the security gate. Trap the killer on the far side.";
   if (!inv.flashlight) return "It's too dark to go on without a light.";
@@ -10365,7 +10506,7 @@ function updateBars(dt) {
   barEl.style.display = stamina < 0.995 ? "block" : "none"; barFill.style.width = Math.max(0, stamina * 100) + "%"; barFill.style.background = exhausted ? "#c0443a" : "#cfd3c9";
 }
 function enterHide(h, restoring = false) {
-  if (state.phase !== "explore" || state.transition || state.activeNpc || state.reach || state.flags.finale || !h.hide || h.disabled || Math.hypot(yawObject.position.x-h.x,yawObject.position.z-h.y)>1.6) return;
+  if (state.phase !== "explore" || state.transition || state.activeNpc || state.reach || state.flags.finale || !(h.hide || h.storageCover) || h.disabled || Math.hypot(yawObject.position.x-h.x,yawObject.position.z-h.y)>1.6) return;
   ensureBars(); hideHint();
   state.hiding = { id:h.id, fx:h.x, fz:h.y, lx:h.lx, lz:h.ly, yaw:h.yaw, passPoints:h.passPoints || [], light:state.flashlightOn, heldItem:state.held, crouch:state.crouch, time:0, quiet:0, ready:false, actors:[], sndT:2 };
   state.hideExitGrace = 0; state.flashlightOn = false; state.held = state.inventory.hands ? "hands" : null; state.swing = null; state.crouch = false; crouchK = 0;
@@ -10471,12 +10612,18 @@ function updateHiding(dt) {
   const hd=state.hiding;if(!hd)return;
   hd.time+=dt; yawObject.rotation.y=hd.yaw;camera.rotation.set(0,0,0);camera.position.y=-.1;
   heldFlashlight.visible=heldAxe.visible=false;state.flashlightOn=false;
-  const actors=[...(state.entity.mode==="active"&&state.entity.level===levelOf(hd.fx)?[state.entity]:[]),...husks.filter(e=>e.mode==="awake"||e.mode==="waking")];
-  const near=actors.some(e=>levelOf(e.x)===levelOf(hd.fx)&&Math.hypot(e.x-hd.fx,e.z-hd.fz)<6);
-  hd.quiet=near?0:hd.quiet+dt;const wasReady=hd.ready;hd.ready=hd.time>=.8&&hd.quiet>=1.5;
+  const wasReady = hd.ready;
+  const storageCover = hd.id === CAPTIVITY.locker.id;
+  if (storageCover) {
+    hd.ready = storageExitIsClear();
+  } else {
+    const actors=[...(state.entity.mode==="active"&&state.entity.level===levelOf(hd.fx)?[state.entity]:[]),...husks.filter(e=>e.mode==="awake"||e.mode==="waking")];
+    const near=actors.some(e=>levelOf(e.x)===levelOf(hd.fx)&&Math.hypot(e.x-hd.fx,e.z-hd.fz)<6);
+    hd.quiet=near?0:hd.quiet+dt;hd.ready=hd.time>=.8&&hd.quiet>=1.5;
+  }
   if (hideStatus) {
     const message = hd.ready ? "Clear \u2014 " : "Hidden \u2014 wait for the footsteps to move away. ";
-    hideStatus.style.display = state.settings.showPrompts ? "block" : "none";
+    hideStatus.style.display = state.settings.showPrompts || storageCover ? "block" : "none";
     hideStatus.textContent = message + "[" + kn("interact") + "] Leave";
     hideStatus.style.color = hd.ready ? "#afc6a1" : "#d1ccb6";
     hideEl.firstChild.style.borderColor = hd.ready ? "#53644c" : "#252a26";
@@ -10487,8 +10634,11 @@ function updateHiding(dt) {
 
 function addActivities() {
   const level=levelOf(yawObject.position.x),art=getHidingArt();
-  for(const h of HOTSPOTS.filter(h=>h.hide&&levelOf(h.hidePlan?h.hidePlan.x:h.x)===level)){
-    if(!placeHidingCover(h))continue;
+  for(const h of HOTSPOTS.filter(h=>(h.hide||h.storageCover)&&levelOf(h.hidePlan?h.hidePlan.x:h.x)===level)){
+    if (h.storageCover) {
+      if (!inStorageRoom(yawObject.position.x, yawObject.position.z)) continue;
+      addSolid(h.lx, h.ly, 0.8, 0.64);
+    } else if (!placeHidingCover(h)) continue;
     const group=new THREE.Group();group.position.set(h.lx,0,h.ly);group.rotation.y=h.yaw+Math.PI;
     const material=h.kind==="wardrobe"?art.wood:h.kind==="cupboard"?art.cupboard:art.metal;
     const box=(x,y,z,w,ht,d,m=material)=>{const mesh=new THREE.Mesh(art.box,m);mesh.position.set(x,y,z);mesh.scale.set(w,ht,d);group.add(mesh);};
@@ -11196,6 +11346,7 @@ function gameLoop() {
   updateServiceBell(dt);
   updateUpstairsTv(dt);
   updateEntity(dt);
+  updateStoragePatrol(dt);
   updateOptionalSupplies(dt);
   updateHusks(dt);
   updateDirector(dt);
