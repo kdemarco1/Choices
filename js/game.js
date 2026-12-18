@@ -1005,7 +1005,7 @@ function renderTitleMenu() {
   titleStartButton.classList.toggle("secondary-button", canContinue);
   details?.classList.toggle("hidden", !canContinue);
   const at = runAtTitle ? yawObject.position : savedRun?.position;
-  if (at && details) details.textContent = runLocation(at.x, at.z) + (saveOnDevice ? " · Saved on this device" : " · This tab");
+  if (at && details) details.textContent = runLocation(at.x, at.z) + (saveOnDevice ? " \u00B7 Saved on this device" : " \u00B7 This tab");
 }
 
 function restoreCreature(record, mesh) {
@@ -1429,7 +1429,7 @@ function renderSettings() {
     span.textContent = label;
     const button = document.createElement("button");
     button.dataset.bindAction = id;
-    button.textContent = rebindAction === id ? "Press a key…" : kn(id);
+    button.textContent = rebindAction === id ? "Press a key\u2026" : kn(id);
     button.setAttribute("aria-label", label + ", " + button.textContent);
     button.addEventListener("click", () => { rebindAction = id; renderSettings(); });
     row.append(span, button);
@@ -7359,7 +7359,7 @@ function updateInteractPrompt() {
   }
   if (hintBusy() && target.type === "door") hideHint();
   if (hintBusy()) { prompt.classList.add("hidden"); return; }
-  prompt.textContent = (target.searchedNearby ? target.searchedNearby + " · " : "") + (target.searched || target.status ? target.label : "Press " + kn("interact") + " to " + target.label.toLowerCase());
+  prompt.textContent = (target.searchedNearby ? target.searchedNearby + " \u00B7 " : "") + (target.searched || target.status ? target.label : "Press " + kn("interact") + " to " + target.label.toLowerCase());
   prompt.classList.remove("hidden");
 }
 
@@ -7700,9 +7700,9 @@ function renderInventory() {
     charge.append("Charge", meter, Math.round(state.batteryLevel) + "%");
     supplies.appendChild(charge);
   }
-  if (state.cans > 0) add(supplies, `Tin cans ×${state.cans}`);
+  if (state.cans > 0) add(supplies, `Tin cans \u00D7${state.cans}`);
   if (state.batteries > 0) {
-    add(supplies, `Batteries ×${state.batteries}`, "Use", () => {
+    add(supplies, `Batteries \u00D7${state.batteries}`, "Use", () => {
       if (useBatteries()) renderInventory();
     }, !state.inventory.flashlight || state.batteryLevel >= 100 || Boolean(state.hiding));
   }
@@ -7713,7 +7713,7 @@ function renderInventory() {
   if (state.inventory.staffKey) add(keysList, "Staff Key");
   ITEMS.filter((it) => (it.key || it.trinket) && state.inventory[it.id]).forEach((it) => add(keysList, it.name));
   const handles = ["handle0", "handle1", "handle2"].filter((id) => state.inventory[id]).length;
-  if (handles) add(keysList, `Iron handles ×${handles}`);
+  if (handles) add(keysList, `Iron handles \u00D7${handles}`);
   [[equipment, "No equipment"], [supplies, "No supplies"], [keysList, "Nothing collected"], [notes, "Nothing collected"]].forEach(([section, label]) => {
     if (section.children.length) return;
     const empty = document.createElement("p");
@@ -10229,7 +10229,13 @@ function updateHiding(dt) {
   const actors=[...(state.entity.mode==="active"&&state.entity.level===levelOf(hd.fx)?[state.entity]:[]),...husks.filter(e=>e.mode==="awake"||e.mode==="waking")];
   const near=actors.some(e=>levelOf(e.x)===levelOf(hd.fx)&&Math.hypot(e.x-hd.fx,e.z-hd.fz)<6);
   hd.quiet=near?0:hd.quiet+dt;const wasReady=hd.ready;hd.ready=hd.time>=.8&&hd.quiet>=1.5;
-  if(hideStatus){hideStatus.style.display=state.settings.showPrompts?"block":"none";hideStatus.textContent=(hd.ready?"Clear — ":"Hidden — wait for the footsteps to move away. ")+ "["+kn("interact")+"] Leave";hideStatus.style.color=hd.ready?"#afc6a1":"#d1ccb6";hideEl.firstChild.style.borderColor=hd.ready?"#53644c":"#252a26";}
+  if (hideStatus) {
+    const message = hd.ready ? "Clear \u2014 " : "Hidden \u2014 wait for the footsteps to move away. ";
+    hideStatus.style.display = state.settings.showPrompts ? "block" : "none";
+    hideStatus.textContent = message + "[" + kn("interact") + "] Leave";
+    hideStatus.style.color = hd.ready ? "#afc6a1" : "#d1ccb6";
+    hideEl.firstChild.style.borderColor = hd.ready ? "#53644c" : "#252a26";
+  }
   if(hd.ready&&!wasReady)try{playVoice("exhale",.25,1);}catch(e){}
   hd.sndT-=dt;if(hd.sndT<=0){hd.sndT=3;try{playHideBreath(.1);}catch(e){}}
 }

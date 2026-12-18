@@ -424,8 +424,8 @@ const BASEMENT_ROUTE = {
   const write = (id, paper) => { ITEMS.find(it => it.id === id).paper = paper; };
   write("note5", "Sept 28\nMaria, start at the main\nbreaker beside this bench.\nThe lift needs power.\nThe archive gate needs\nthree removable handles:\none in the ground-floor\nhall, two upstairs.\nI marked the service route.\nDon't follow my voice.");
   write("tapeDown", "Sept 26\nThe things down here are\nnot all the same.\nMost fade in the light.\nThe pale tall one draws\nits arms back, then lunges.\nLight stops it. The axe\nbuys time. Break sight\nand leave quietly.\nWatch the hands, Maria.");
-  write("mazeNote0", "Sept 26\n1 — PUMPS\nThe blue line drains\nthe pressure first.\nFit a handle, then pull.\nThe handles are upstairs\nand in the ground hall.\nNext: 2 HEAT RETURN,\nacross the service walk.");
-  write("mazeNote1", "Sept 27\n2 — HEAT RETURN\nPumps first. Heat second.\n3 PURGE last, beside\nthe archive gate.\nWrong order wakes them.\nThe loop through stores\nleads back to the stairs.\nI left our photograph.");
+  write("mazeNote0", "Sept 26\n1 \u2014 PUMPS\nThe blue line drains\nthe pressure first.\nFit a handle, then pull.\nThe handles are upstairs\nand in the ground hall.\nNext: 2 HEAT RETURN,\nacross the service walk.");
+  write("mazeNote1", "Sept 27\n2 \u2014 HEAT RETURN\nPumps first. Heat second.\n3 PURGE last, beside\nthe archive gate.\nWrong order wakes them.\nThe loop through stores\nleads back to the stairs.\nI left our photograph.");
   write("mzTape", "Sept 27\nI sat in the stores\nand listened to the pipes.\nThree stations. One gate.\nThe return walk joins\nthe intake by the stairs.\nIf you need to leave,\nfollow the EXIT markings.\nYou can still turn back.");
   write("nestNote", "Sept 29\nThey were people once.\nI came for the breaker.\nI kept going for the voice.\nIt sounded like you.\nThe lift has a lower stop:\nB. The key is beside me.\nTake it back to the lift.\nIf you hear me below,\nmake sure it is {me}.");
   HOTSPOTS.push({ id: "basementRoute", x: 49.25, y: 1.9, label: "Read Maintenance Route", basementRoute: true });
