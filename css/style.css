@@ -26,7 +26,7 @@ html, body {
   display: none !important;
 }
 
-/* ---- Title / Settings: centered content, no card, no border ---- */
+/* ---- Title and story ---- */
 
 .center-panel {
   width: 100%;
@@ -52,29 +52,6 @@ h1 {
   margin: 0 0 24px;
   line-height: 1.5;
   font-style: italic;
-}
-
-.title-flicker {
-  font-family: "Courier New", monospace;
-  font-size: 34px;
-  letter-spacing: 4px;
-  color: #d8d3c4;
-  margin: 0 0 16px;
-  text-align: center;
-  animation: flicker 6s infinite;
-}
-
-@keyframes flicker {
-  0%, 100% { opacity: 1; }
-  92% { opacity: 1; }
-  93% { opacity: 0.4; }
-  94% { opacity: 1; }
-  96% { opacity: 0.2; }
-  97% { opacity: 1; }
-}
-
-#screen-title .subtitle {
-  text-align: center;
 }
 
 .label {
@@ -663,7 +640,7 @@ h1 {
   font: 14px/1.45 var(--ui-font);
 }
 .settings-panel { width: min(100%, 620px); }
-.pause-menu { width: min(100%, 360px); }
+.pause-menu { width: min(100%, 440px); }
 .menu-header, .menu-footer {
   padding: 16px clamp(14px, 4vw, 26px);
   display: flex;
@@ -709,7 +686,15 @@ h1 {
 .menu-panel .primary-button { color: #141a13; background: #c1d1ae; border-color: #c1d1ae; font-weight: bold; }
 .menu-panel .primary-button:hover:not(:disabled) { color: #141a13; background: #d8e3cb; }
 .pause-actions { display: grid; gap: 9px; }
-.pause-actions button { width: 100%; }
+.pause-actions button {
+  width: 100%;
+  min-height: 44px;
+  padding-inline: 14px;
+  text-align: left;
+}
+#pause-resume-button { display: flex; align-items: center; justify-content: space-between; }
+#pause-resume-button kbd { border-color: #6d7c63; color: #263221; }
+.pause-menu .menu-footer { justify-content: flex-start; padding-block: 12px; }
 .settings-nav { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 12px clamp(14px, 4vw, 26px) 0; }
 .settings-nav button { padding-inline: 4px; background: transparent; }
 .menu-panel button[aria-pressed="true"] { color: var(--menu-accent); border-color: #98a886; background: #293327; }
@@ -762,9 +747,62 @@ h1 {
 .inventory-charge { display: flex; align-items: center; gap: 8px; color: var(--menu-muted); font-size: 12px; margin: 8px 0; }
 .inventory-charge meter { flex: 1; min-width: 45px; height: 12px; accent-color: #bfd0aa; }
 .game-menu-open :is(#hiding-view, #battery-hud, #tutorial-banner, #interact-prompt, #pointer-lock-hint) { visibility: hidden; }
+
+#screen-title {
+  display: flex;
+  overflow: auto;
+  padding: clamp(24px, 7vw, 112px);
+  background-color: #111510;
+  background-image:
+    linear-gradient(90deg, #0b0d0a 0%, rgba(11, 13, 10, .95) 21%, rgba(11, 13, 10, .51) 48%, transparent 82%),
+    linear-gradient(0deg, #0b0d0a 0%, transparent 46%),
+    url("hollow-house-title.jpg");
+  background-position: center, center, center right;
+  background-size: cover;
+}
+.title-menu { width: min(100%, 420px); margin-block: auto; }
+#game-title {
+  margin: 0 0 clamp(24px, 6vh, 52px);
+  color: #f0ebda;
+  font: 400 clamp(62px, 10vw, 138px)/.81 Georgia, serif;
+  letter-spacing: -.064em;
+  text-shadow: 0 8px 35px #090a08, 0 2px 2px #090a08;
+}
+.title-actions { display: grid; gap: 8px; width: min(100%, 284px); }
+.title-actions button {
+  min-height: 47px;
+  width: 100%;
+  margin: 0;
+  padding: 10px 15px;
+  border: 1px solid #566251;
+  border-radius: 3px;
+  background: #192019;
+  color: #e7e9d9;
+  font: 700 14px var(--ui-font);
+  text-align: left;
+}
+.title-actions button:hover { background: #303c30; border-color: #a0b296; }
+.title-actions .primary-button { background: #c5d1b2; border-color: #c5d1b2; color: #121810; }
+.title-actions .primary-button:hover { background: #dce6ce; }
+.title-actions button:focus-visible { outline: 2px solid #e7dca8; outline-offset: 3px; }
+.title-save-info { margin: 0 0 7px; color: #bfc4b3; font: 12px/1.45 var(--ui-font); }
+.new-game-dialog { width: min(420px, calc(100% - 30px)); margin: auto; padding: 0; }
+.new-game-dialog:not([open]) { display: none; }
+.new-game-dialog::backdrop { background: #070906cf; }
+.new-game-dialog h2 { color: #edf0e1; font-size: 18px; margin: 0; }
+.new-game-dialog p { margin: 0; }
 @media (max-width: 550px) {
   .inventory-grid, .bind-grid { grid-template-columns: 1fr; }
   .menu-header, .menu-footer { padding-block: 11px; }
   .menu-status { font-size: 11px; }
   .menu-footer .secondary-button { min-height: 36px; }
+  #screen-title {
+    background-image: linear-gradient(90deg, #0b0d0ae8, #0b0d0a66),
+      linear-gradient(0deg, #0b0d0a 0%, transparent 65%), url("hollow-house-title.jpg");
+    background-position: center, center, 63% center;
+  }
+}
+@media (max-height: 500px) {
+  #screen-title { padding-block: 20px; }
+  #game-title { font-size: clamp(56px, 14vh, 86px); margin-bottom: 22px; }
 }

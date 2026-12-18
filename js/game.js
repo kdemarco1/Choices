@@ -901,6 +901,7 @@ function showScreen(id) {
     document.getElementById(s).classList.toggle("hidden", s !== id && !(pausedSettings && s === "screen-explore"));
   });
   document.getElementById("screen-explore").inert = pausedSettings;
+  if (id === "screen-title") renderTitleMenu();
   syncMenuState();
 }
 function syncMenuState() {
@@ -913,7 +914,165 @@ function clearMenuMovement() {
   padSprint = padCrouch = false;
 }
 
-// ---- title screen -----------------------------------------------------------
+// ---- title screen and saved runs ---------------------------------------------
+
+const RUN_SAVE_KEY = "hollowhouse.run.v1:" + new URL(".", location.href).pathname;
+const RUN_SAVE_INTERVAL = 5000;
+const RUN_SAVE_FIELDS = ["flags", "inventory", "doorsOpen", "frontDoorOpen", "held",
+  "flashlightOn", "batteryLevel", "batteries", "cans", "log", "entity", "serviceBell", "upstairsTv",
+  "hunterNoise", "distract", "hideExitGrace"];
+let savedRun = null;
+let saveOnDevice = false;
+let runInProgress = false;
+let runAtTitle = false;
+let nextAutosave = 0;
+
+function runLocation(x, z) {
+  if (x < 21 && z >= DOOR_ROW) return "Outside";
+  if (levelOf(x) === 2) return z >= 13 ? "Lower level" : "Basement";
+  return levelOf(x) === 1 ? "Second floor" : "Ground floor";
+}
+
+function loadRunSave() {
+  try {
+    const save = JSON.parse(localStorage.getItem(RUN_SAVE_KEY) || "null");
+    const at = save?.position;
+    const data = save?.run;
+    if (!at || ![at.x, at.z, at.yaw, at.pitch].every(Number.isFinite) ||
+        at.x < 0 || at.x >= MAP[0].length || at.z < 0 || at.z >= MAP.length ||
+        !data?.flags || !data.inventory || !data.doorsOpen || !data.entity ||
+        ![data.batteryLevel, save.gameplayMs, save.stamina, save.lastScareT].every(Number.isFinite) ||
+        !Array.isArray(save.husks)) return;
+    savedRun = save;
+    saveOnDevice = true;
+  } catch (e) {} // storage may be blocked or contain an incomplete save
+}
+
+function runCanBeSaved() {
+  return runInProgress && !runAtTitle && !state.transition &&
+    (["explore", "paused", "inventory", "reading"].includes(state.phase) ||
+      (state.phase === "settings" && state.settingsReturnTo === "paused"));
+}
+
+function saveCreature(creature) {
+  const { mesh, puddle, stain, ...data } = creature;
+  const model = mesh && { position: mesh.position.toArray(), rotation: mesh.rotation.toArray(),
+    scale: mesh.scale.toArray(), visible: mesh.visible };
+  return { data, model, puddle: puddle ? puddle.visible : null };
+}
+
+function saveRun() {
+  if (!runCanBeSaved()) return;
+  nextAutosave = gameplayMs + RUN_SAVE_INTERVAL;
+  const p = yawObject.position, hide = state.hiding;
+  const run = Object.fromEntries(RUN_SAVE_FIELDS.map((name) => [name, state[name]]));
+  const position = { x: hide ? hide.fx : p.x, z: hide ? hide.fz : p.z,
+    yaw: yawObject.rotation.y, pitch: camera.rotation.x - reachPitchApplied };
+  try {
+    const hiding = hide && { id: hide.id, heldItem: hide.heldItem, light: hide.light,
+      time: hide.time, quiet: hide.quiet, ready: hide.ready };
+    const snapshot = JSON.stringify({
+      position, run, hiding, husks: husks.map(saveCreature), finale: finale && saveCreature(finale),
+      gameplayMs, lastScareT, propFired, elevAnim, stamina, exhausted, staminaDelay,
+    });
+    savedRun = JSON.parse(snapshot);
+    localStorage.setItem(RUN_SAVE_KEY, snapshot);
+    saveOnDevice = true;
+  } catch (e) {
+    saveOnDevice = false;
+  }
+}
+
+function clearRunSave() {
+  savedRun = null;
+  saveOnDevice = runInProgress = runAtTitle = false;
+  try { localStorage.removeItem(RUN_SAVE_KEY); } catch (e) {}
+}
+
+function renderTitleMenu() {
+  const canContinue = runAtTitle || Boolean(savedRun);
+  const start = document.getElementById("title-start-button");
+  const details = document.getElementById("title-save-info");
+  document.getElementById("title-continue-button").classList.toggle("hidden", !canContinue);
+  start.classList.toggle("primary-button", !canContinue);
+  start.classList.toggle("secondary-button", canContinue);
+  details.classList.toggle("hidden", !canContinue);
+  const at = runAtTitle ? yawObject.position : savedRun?.position;
+  if (at) details.textContent = runLocation(at.x, at.z) + (saveOnDevice ? " · Saved on this device" : " · This tab");
+}
+
+function restoreCreature(record, mesh) {
+  if (record.model) {
+    mesh.position.fromArray(record.model.position);
+    mesh.rotation.fromArray(record.model.rotation);
+    mesh.scale.fromArray(record.model.scale);
+    mesh.visible = record.model.visible;
+    scene.add(mesh);
+  }
+  return { ...record.data, mesh };
+}
+
+function restoreRun(save) {
+  const { position, run } = save;
+  resetRun();
+  RUN_SAVE_FIELDS.forEach((name) => { if (Object.hasOwn(run, name)) state[name] = run[name]; });
+  gameplayMs = save.gameplayMs;
+  nextAutosave = gameplayMs + RUN_SAVE_INTERVAL;
+  lastScareT = save.lastScareT;
+  Object.assign(propFired, save.propFired);
+  elevAnim = save.elevAnim;
+  stamina = save.stamina;
+  exhausted = save.exhausted;
+  staminaDelay = save.staminaDelay;
+  if (state.flags.props?.lobbyDies) state.flags.lobbyDead = true; // finish a light failure that was already triggered
+  enterExplore({ x: position.x, z: position.z, yaw: position.yaw });
+  camera.rotation.x = position.pitch;
+  if (save.finale) finale = restoreCreature(save.finale, save.finale.model ? makeCreature(1.55) : null);
+  husks = save.husks.map((record) => {
+    const h = restoreCreature(record, record.data.boss ? makeGrinner() : makeHuskMesh(record.data.v));
+    if (typeof record.puddle === "boolean") {
+      h.puddle = inkPuddle(h.hx, h.hz, 0.75);
+      h.puddle.visible = record.puddle;
+      scene.add(h.puddle);
+    }
+    return h;
+  });
+  if (state.inventory.elevKey && !state.flags.grinner && !state.flags.finale) afterGameplay(spawnGrinner, 1200);
+  const h = save.hiding && HOTSPOTS.find((spot) => spot.id === save.hiding.id && spot.hide && !spot.disabled);
+  if (save.hiding) {
+    state.held = save.hiding.heldItem;
+    state.flashlightOn = save.hiding.light;
+    if (h) {
+      enterHide(h, true);
+      if (state.hiding) {
+        Object.assign(state.hiding, { time: save.hiding.time, quiet: save.hiding.quiet, ready: save.hiding.ready });
+        updateHiding(0);
+      }
+    }
+  }
+}
+
+function continueRun() {
+  if (state.phase !== "title" || (!runAtTitle && !savedRun)) return;
+  initAudio();
+  if (runAtTitle) {
+    runAtTitle = false;
+    state.phase = "explore";
+    showScreen("screen-explore");
+    clock.start();
+    frameNeedsRender = true;
+    renderer.domElement.requestPointerLock();
+  } else {
+    // Restore from a copy so gameplay can never mutate the last successful snapshot.
+    restoreRun(structuredClone(savedRun));
+  }
+}
+
+function saveOnPageHide() {
+  if (document.visibilityState === "hidden") saveRun();
+}
+window.addEventListener("pagehide", saveRun);
+document.addEventListener("visibilitychange", saveOnPageHide);
 
 function resetRun() {
   gameplayMs = 0;
@@ -923,6 +1082,11 @@ function resetRun() {
   if (caughtAnim) { camera.rotation.x = 0; camera.rotation.z = 0; }
   caughtAnim = null; stepZ = 0;
   state.transition = null;
+  document.getElementById("transition-fade").classList.remove("active");
+  state.reach = null;
+  reachDrop = reachPitchApplied = 0;
+  camera.position.set(0, 0, 0);
+  camera.rotation.set(0, 0, 0);
   elevAnim = null;
   state.flags = {};
   state.log = [];
@@ -961,6 +1125,7 @@ function resetRun() {
   lastScareT = -999;
   fakeoutAt = 0;
   lastEventKind = "";
+  Object.keys(propFired).forEach((id) => delete propFired[id]);
   stingIdx = 0;
   voiceCool = 0;
   moveVX = moveVZ = 0;
@@ -969,13 +1134,27 @@ function resetRun() {
   clearCaptions();
 }
 
-document.getElementById("title-start-button").addEventListener("click", () => {
+function startNewRun() {
   initAudio();
+  clearRunSave();
   resetRun();
+  openingSeen = false;
   state.phase = "story";
   showScreen("Story-screen");
   document.getElementById("Story-screen").classList.add("fade-in");
   typeStory();
+}
+
+const newGameDialog = document.getElementById("new-game-dialog");
+document.getElementById("title-continue-button").addEventListener("click", continueRun);
+document.getElementById("title-start-button").addEventListener("click", () => {
+  if (runAtTitle || savedRun) {
+    newGameDialog.returnValue = "";
+    newGameDialog.showModal();
+  } else startNewRun();
+});
+newGameDialog.addEventListener("close", () => {
+  if (newGameDialog.returnValue === "start") startNewRun();
 });
 
 document.getElementById("title-settings-button").addEventListener("click", () => {
@@ -1005,6 +1184,13 @@ function openPauseMenu() {
   if (state.phase !== "explore") return;
   state.phase = "paused";
   clearMenuMovement();
+  saveRun();
+  const p = yawObject.position;
+  document.getElementById("pause-location").textContent = runLocation(p.x, p.z);
+  document.getElementById("pause-goal").textContent = currentGoal();
+  document.getElementById("pause-save-status").textContent = saveOnDevice
+    ? (state.transition ? "Last autosave kept during travel" : "Progress saved on this device")
+    : "Progress available in this tab";
   syncMenuState();
   document.getElementById("pause-overlay").classList.remove("hidden");
   document.getElementById("pause-resume-button").focus();
@@ -1033,6 +1219,9 @@ document.getElementById("pause-settings-button").addEventListener("click", () =>
 });
 
 document.getElementById("pause-leave-button").addEventListener("click", () => {
+  if (state.phase !== "paused") return;
+  saveRun();
+  runAtTitle = runInProgress;
   if (document.pointerLockElement === renderer.domElement) {
     document.exitPointerLock();
   }
@@ -1041,7 +1230,7 @@ document.getElementById("pause-leave-button").addEventListener("click", () => {
   showScreen("screen-title");
 });
 
-// ---- settings that stick, key rebinding, gamepad, checkpoints ------------------
+// ---- settings that stick, key rebinding and gamepad ----------------------------
 
 const ACTIONS = [
   ["forward", "Move forward", "w"],
@@ -1163,7 +1352,7 @@ function pollGamepad(dt) {
   } else {
     padMoveX = padMoveY = 0;
     padSprint = padCrouch = false;
-    if (ph === "title" && press[0]) click("title-start-button");
+    if (ph === "title" && press[0] && !newGameDialog.open) click(savedRun || runAtTitle ? "title-continue-button" : "title-start-button");
     else if (ph === "story" && press[0]) document.getElementById("Story-screen").click();
     else if (ph === "paused" && (press[0] || press[9])) closePauseMenu();
     else if (ph === "settings" && press[1]) click("settings-back-button");
@@ -1282,16 +1471,21 @@ document.getElementById("Story-screen").addEventListener("click", () => {
 });
 
 function enterExplore(at) {
+  runInProgress = true;
   state.phase = "explore";
   showScreen("screen-explore");
   yawObject.position.set(at ? at.x : PLAYER_START.x, EYE_HEIGHT, at ? at.z : PLAYER_START.y);
   yawObject.rotation.y = at ? at.yaw : 0;
   camera.rotation.x = 0;
   buildWorld();
+  yawObject.position.y = EYE_HEIGHT + floorHeight(yawObject.position.x, yawObject.position.z);
   clock.start();
   renderer.setAnimationLoop(gameLoop);
   renderer.domElement.requestPointerLock();
-  if (!at) runOpening();
+  if (!at) {
+    runOpening();
+    saveRun();
+  }
 }
 
 // ---- typewriter effect ------------------------------------------------------
@@ -4215,6 +4409,7 @@ function updateFinale(dt) {
   }
 }
 function startEnding() {
+  clearRunSave();
   state.phase = "ending";
   keys.clear();
   setFear(0);
@@ -7757,6 +7952,8 @@ function updateStory(dt) {
 }
 function currentGoal() {
   const f = state.flags, inv = state.inventory, ar = f.arrived || {};
+  if (f.finaleWon) return "Return to the elevator.";
+  if (f.finale) return "Find the lamp and use the light to hold it back.";
   if (!inv.flashlight) return "It's too dark to go on without a light.";
   if (!inv.staffKey) return "I need a way further into the building.";
   if (!inv.johnKey) return "John's door is locked. His key is somewhere in here.";
@@ -8476,6 +8673,7 @@ const DEATH_TIPS = [
 let tipIdx = 0;
 function caughtByEntity(cause, source) {
   if (state.hiding || state.hideExitGrace > 0) return;
+  clearRunSave();
   let tip = DEATH_TIPS[tipIdx++ % DEATH_TIPS.length];
   if (cause === "hide") tip = "Wait for the creature to move away before leaving cover.";
   else if (cause === "husk") tip = "When it draws its arms back, use the light or step aside. An axe hit buys time to escape.";
@@ -9803,17 +10001,21 @@ function updateBars(dt) {
   if (state.phase !== "explore" || state.hiding) { barEl.style.display = "none"; return; }
   barEl.style.display = stamina < 0.995 ? "block" : "none"; barFill.style.width = Math.max(0, stamina * 100) + "%"; barFill.style.background = exhausted ? "#c0443a" : "#cfd3c9";
 }
-function enterHide(h) {
+function enterHide(h, restoring = false) {
   if (state.phase !== "explore" || state.transition || state.activeNpc || state.reach || state.flags.finale || !h.hide || h.disabled || Math.hypot(yawObject.position.x-h.x,yawObject.position.z-h.y)>1.6) return;
   ensureBars(); hideHint();
   state.hiding = { id:h.id, fx:h.x, fz:h.y, lx:h.lx, lz:h.ly, yaw:h.yaw, passPoints:h.passPoints || [], light:state.flashlightOn, heldItem:state.held, crouch:state.crouch, time:0, quiet:0, ready:false, actors:[], sndT:2 };
   state.hideExitGrace = 0; state.flashlightOn = false; state.held = state.inventory.hands ? "hands" : null; state.swing = null; state.crouch = false; crouchK = 0;
   yawObject.position.set(h.lx,EYE_HEIGHT,h.ly); yawObject.rotation.y=h.yaw; camera.rotation.set(0,0,0); camera.position.y=-0.1;
   flashlightCurrentIntensity=0; flashlightLight.intensity=flashSpill.intensity=flashBounce.intensity=0; heldFlashlight.visible=heldAxe.visible=false;
-  state.hunterNoise=null; state.distract=null; moveVX=moveVZ=0; keys.clear(); hideEl.style.display="block";
-  if(state.entity?.awareness){forgetHunterGoal(state.entity);state.entity.hidePass=null;}
-  husks.forEach(e=>{e.hidePass=null;});
-  playDoorCreak({creak:.5,creakGain:.25,creakTone:1200,noLayers:true}); updateHiding(0);
+  moveVX=moveVZ=0; keys.clear(); hideEl.style.display="block";
+  if (!restoring) {
+    state.hunterNoise=null; state.distract=null;
+    if(state.entity?.awareness){forgetHunterGoal(state.entity);state.entity.hidePass=null;}
+    husks.forEach(e=>{e.hidePass=null;});
+    playDoorCreak({creak:.5,creakGain:.25,creakTone:1200,noLayers:true});
+    updateHiding(0);
+  }
 }
 function exitHide(silent) {
   const hd=state.hiding;if(!hd)return;
@@ -10674,6 +10876,7 @@ function gameLoop() {
 
   updateInteractPrompt();
   renderGameFrame(dt);
+  if (gameplayMs >= nextAutosave && runCanBeSaved()) saveRun();
 }
 
 function renderGameFrame(dt) {
@@ -10692,4 +10895,5 @@ function renderGameFrame(dt) {
 
 // ---- boot --------------------------------------------------------------------
 
+loadRunSave();
 showScreen("screen-title");
