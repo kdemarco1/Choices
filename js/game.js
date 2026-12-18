@@ -61,11 +61,12 @@ const MOON_RANGE = 42; // how far you can see out on the lit street
   set(7, 6, 19, 0); set(8, 1, 19, 0); // the hallway grows south, past the old lobby wall
   set(9, 1, 19, 1);                   // the new lobby wall (doors sit in its cells)
   [10, 11, 12].forEach((r) => { MAP[r][11] = 1; MAP[r][15] = 1; MAP[r][19] = 1; }); // lobby ends at col 10; two rooms: cols 12-14 and 16-18
+  MAP[GROUND_SERVICE_PASSAGE.r][GROUND_SERVICE_PASSAGE.c] = 0;
   const hd = DOORS.find((d) => d.id === "hallDoor"); if (hd) hd.y = 9.5;
   const el = FIXTURES.find((f) => f.id === "elevator"); if (el) { el.x = 10.5; el.y = 10.0; }
   const ri = HOTSPOTS.findIndex((h) => h.id === "radio"); if (ri >= 0) HOTSPOTS.splice(ri, 1); // no radio any more
   const room = { interactionDistance: 1.4, style: "wood6", frame: "#2a2218", handle: "lever", metal: "#a89a60", openAngle: DOOR_OPEN_ANGLE_F2, creakGain: 0.8 };
-  DOORS.push(Object.assign({ id: "room1", x: 13.5, y: 9.5, label: "Try Door", locked: true, keyId: "noKey", lockedText: "Locked.", plate: "1", baseColor: "#6b5a46", creak: 1.0, creakTone: 4000, creakStart: 0.02 }, room));
+  DOORS.push(Object.assign({ id: "room1", x: 13.5, y: 9.5, label: "Try Door", locked: true, keyId: "apt1Key", lockedText: "Locked.", plate: "1", baseColor: "#6b5a46", creak: 1.0, creakTone: 4000, creakStart: 0.02 }, room));
   DOORS.push(Object.assign({ id: "room5", x: 17.5, y: 9.5, label: "Open Door", locked: false, plate: "5", baseColor: "#4c4a42", creak: 0.9, creakTone: 3200, creakStart: 0.04 }, room));
 })();
 
@@ -1951,6 +1952,9 @@ function doorList() {
 function isDoorOpen(door) {
   return door.isFront ? state.frontDoorOpen : !!state.doorsOpen[door.id];
 }
+function isServiceDoorLatched(door) {
+  return !!door.latchFromRoom && !state.flags.groundServiceUnlatched;
+}
 function doorAtCell(col, row) {
   return doorList().find((d) => Math.floor(d.x) === col && Math.floor(d.y) === row) || null;
 }
@@ -2427,19 +2431,23 @@ function buildDoorMesh(door) {
 }
 
 function addDoorFrame(door) {
+  const frame = new THREE.Group();
+  frame.position.set(door.x, 0, door.y);
+  frame.rotation.y = door.frameYaw || 0;
   const mat = new THREE.MeshStandardMaterial({ color: door.frame || "#222222", roughness: 0.85 });
   const h = DOOR_H + DOOR_TRIM;
   [-0.47, 0.47].forEach((dx) => {
     const jamb = new THREE.Mesh(new THREE.BoxGeometry(0.06, h, 0.18), mat);
-    jamb.position.set(door.x + dx, h / 2, door.y);
-    worldGroup.add(jamb);
+    jamb.position.set(dx, h / 2, 0);
+    frame.add(jamb);
   });
   const header = new THREE.Mesh(new THREE.BoxGeometry(1.0, DOOR_TRIM, 0.18), mat);
-  header.position.set(door.x, DOOR_H + DOOR_TRIM / 2, door.y);
-  worldGroup.add(header);
+  header.position.set(0, DOOR_H + DOOR_TRIM / 2, 0);
+  frame.add(header);
   const sill = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.02, 0.26), new THREE.MeshStandardMaterial({ color: 0x15120f, roughness: 1 }));
-  sill.position.set(door.x, 0.01, door.y);
-  worldGroup.add(sill);
+  sill.position.set(0, 0.01, 0);
+  frame.add(sill);
+  worldGroup.add(frame);
 }
 
 // Shared, static contact shading for a few fixed furniture footprints only.
@@ -2626,8 +2634,10 @@ function buildWorld() {
   // Every door is a full hinged door: slab, frame, handles, hinges.
   doorList().forEach((door) => {
     const pivot = new THREE.Group();
-    pivot.position.set(door.x - DOOR_W / 2, DOOR_H / 2, door.y);
-    pivot.rotation.y = isDoorOpen(door) ? (door.openAngle !== undefined ? door.openAngle : DOOR_OPEN_ANGLE) : 0;
+    const frameYaw = door.frameYaw || 0;
+    pivot.position.set(door.x - Math.cos(frameYaw) * DOOR_W / 2, DOOR_H / 2, door.y + Math.sin(frameYaw) * DOOR_W / 2);
+    const swing = isDoorOpen(door) ? (door.openAngle ?? DOOR_OPEN_ANGLE) : 0;
+    pivot.rotation.y = frameYaw + swing;
     pivot.add(buildDoorMesh(door));
     worldGroup.add(pivot);
     doorPivots[door.id] = pivot;
@@ -2702,8 +2712,10 @@ function buildWorld() {
   // The first thing you see on the left, just past the door.
   addReceptionDesk(3.0, 10.8);
   addLobbyExtras();
-  if (yawObject.position.x < 21) addWallDecor();
-  addSofa(15.5, 11.6);
+  if (yawObject.position.x < 21) {
+    addWallDecor();
+    addGroundServiceRoute();
+  }
   addPlant(18.6, 8.7);
   addPlant(14.7, 8.7);
   addPlant(19.3, 12.3);
@@ -2938,11 +2950,6 @@ function addApartment(a) {
     b(0.07, 0.1, 0.07, -0.2, 0.51, -0.18, 0x8a8a70);
     b(0.07, 0.1, 0.07, -0.12, 0.51, -0.08, 0x4a6a3a);
     b(0.07, 0.1, 0.07, -0.3, 0.14, -0.1, 0x6a5a20);
-    if (a.id === "apt2" && !((state.flags.looted || {}).apt2_under)) {
-      const key = b(0.1, 0.012, 0.03, -0.2, 0.465, 0.12, 0xd4b04a); // Key 3 on the shelf
-      key.rotation.y = 0.5;
-      lootMeshes.apt2_under = key;
-    }
     b(0.94, 0.05, 0.64, 0, 0.88, 0, 0x2a2926);
     b(0.4, 0.03, 0.36, 0.22, 0.9, 0.02, 0x15150f); // sink
     b(0.04, 0.2, 0.04, 0.22, 1.0, -0.2, 0x8a8a86);
@@ -5427,6 +5434,31 @@ function addLobbyExtras() {
   // (the radio and its side table were removed)
 }
 
+function addGroundServiceRoute() {
+  const { c, r } = GROUND_SERVICE_PASSAGE;
+  floorPatch("plankDark", c, r, 1, 1, 1, 0.004);
+  floorPatch("plankDark", 11, 12, 1, 1, 1, 0.004);
+  addBox(1, 0.72, 1, c + 0.5, WALL_HEIGHT - 0.36, r + 0.5, 0x3c3428);
+  addSofa(13.85, 12.54);
+  addBox(0.5, 0.06, 0.68, 12.29, 0.74, 10.46, 0x504133);
+  addBox(0.12, 0.26, 0.35, 12.08, 0.6, 10.46, 0x33291f);
+
+  const sign = (text, x, y, z, yaw) => {
+    const material = new THREE.MeshStandardMaterial({
+      map: makeSignTexture(text, "#26312a", "#e0d4a4"), roughness: 0.9,
+    });
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.82, 0.205), material);
+    plate.position.set(x, y, z);
+    plate.rotation.y = yaw;
+    worldGroup.add(plate);
+  };
+  sign("BACK EXIT", 17.5, 2.78, 8.98, Math.PI);
+  sign("LOBBY", 16.02, 2.65, 11.5, Math.PI / 2);
+  sign("APT 5", 14.98, 2.65, 11.5, -Math.PI / 2);
+  sign("LOBBY", 12.02, 2.78, 12.5, Math.PI / 2);
+  sign("SERVICE", 10.98, 2.78, 12.5, -Math.PI / 2);
+}
+
 function playStatic(x, z) {
   if (!audioReady()) return;
   const t = audioCtx.currentTime;
@@ -6195,14 +6227,15 @@ function updateDoorAnimation(dt) {
     const pivot = doorPivots[door.id];
     if (!pivot) return;
     const target = isDoorOpen(door) ? (door.openAngle !== undefined ? door.openAngle : DOOR_OPEN_ANGLE) : 0;
-    let cur = pivot.rotation.y, v = doorVel[door.id] || 0;
-    if (Math.abs(target - cur) < 0.002 && Math.abs(v) < 0.02) { pivot.rotation.y = target; doorVel[door.id] = 0; return; }
+    const frameYaw = door.frameYaw || 0;
+    let cur = pivot.rotation.y - frameYaw, v = doorVel[door.id] || 0;
+    if (Math.abs(target - cur) < 0.002 && Math.abs(v) < 0.02) { pivot.rotation.y = frameYaw + target; doorVel[door.id] = 0; return; }
     // critically damped: the leaf is slow to start, gathers weight, then eases into its stop. Heavier doors (lower creak) swing slower.
     const closing = target === 0, slammed = closing && (doorFastUntil[door.id] || 0) > performance.now();
     const w = 6.5 * (door.creak || 1) * (closing ? (slammed ? 2.4 : 0.6) : 1), n = Math.max(1, Math.ceil(dt / 0.016)), h = dt / n; // you ease a door shut, slower than you swing it open
     const lo = Math.min(0, target), hi = Math.max(0, target);
     for (let i = 0; i < n; i++) { v += (w * w * (target - cur) - 2 * w * v) * h; cur += v * h; if (cur < lo || cur > hi) { cur = Math.max(lo, Math.min(hi, cur)); v = 0; } }
-    pivot.rotation.y = cur; doorVel[door.id] = v;
+    pivot.rotation.y = frameYaw + cur; doorVel[door.id] = v;
   });
 }
 
@@ -6736,9 +6769,12 @@ function focusedDoorTarget() {
     const reach = open ? 3 : Math.max(1.8, door.interactionDistance || 1.4);
     if (Math.hypot(door.x - p.x, door.y - p.z) > reach + DOOR_W) continue;
     const pivot = doorPivots[door.id];
-    const angle = pivot ? pivot.rotation.y : open ? (door.openAngle !== undefined ? door.openAngle : DOOR_OPEN_ANGLE) : 0;
-    const points = [-0.3, 0, 0.3].map(dx => ({x: door.x + dx, z: door.y}));
-    for (const t of [0.2, 0.5, 0.85]) points.push({x: door.x - DOOR_W / 2 + Math.cos(angle) * DOOR_W * t, z: door.y - Math.sin(angle) * DOOR_W * t});
+    const frameYaw = door.frameYaw || 0;
+    const angle = pivot ? pivot.rotation.y : frameYaw + (open ? (door.openAngle ?? DOOR_OPEN_ANGLE) : 0);
+    const frameX = Math.cos(frameYaw), frameZ = -Math.sin(frameYaw);
+    const points = [-0.3, 0, 0.3].map(offset => ({ x: door.x + frameX * offset, z: door.y + frameZ * offset }));
+    const hingeX = door.x - frameX * DOOR_W / 2, hingeZ = door.y - frameZ * DOOR_W / 2;
+    for (const t of [0.2, 0.5, 0.85]) points.push({ x: hingeX + Math.cos(angle) * DOOR_W * t, z: hingeZ - Math.sin(angle) * DOOR_W * t });
     for (const point of points) {
       const dx = point.x - p.x, dz = point.z - p.z, distance = Math.hypot(dx, dz);
       if (distance < 0.08 || distance > reach) continue;
@@ -6750,7 +6786,10 @@ function focusedDoorTarget() {
       const insideApt2 = door.id === "apt2" && inApt2(p.x, p.z);
       const locked = door.locked && !(door.keyId && state.inventory[door.keyId]) && !insideApt2;
       const blocked = open ? doorCloseBlockReason(door) : "";
-      best = {type: "door", id: door.id, label: blocked || (open ? "Close Door" : locked ? "Try Locked Door" : "Open Door"), status: !!blocked};
+      const latched = !open && isServiceDoorLatched(door);
+      let label = open ? "Close Door" : locked ? "Try Locked Door" : "Open Door";
+      if (latched) label = p.x > door.x ? "Unlatch Service Door" : "Latched from the apartment side";
+      best = { type: "door", id: door.id, label: blocked || label, status: !!blocked || (latched && p.x <= door.x) };
     }
   }
   return best;
@@ -7111,6 +7150,7 @@ function handleInteract(pre) {
   } else if (target.type === "door") {
     const door = doorList().find((d) => d.id === target.id);
     if (!door) return;
+    if (isServiceDoorLatched(door) && yawObject.position.x <= door.x) return;
     emitHunterNoise(door.x, door.y, 8, "door");
     if (isDoorOpen(door)) {
       if (door.noClose) return;
@@ -7132,6 +7172,7 @@ function handleInteract(pre) {
       showMessage("Locked");
     } else {
       if (door.locked) playClick(); // key turning
+      if (door.latchFromRoom) state.flags.groundServiceUnlatched = true;
       state.doorsOpen[door.id] = true;
       playDoorCreak(door);
       if (door.id === "hallDoor" && state.entity.mode === "idle") {
@@ -9539,7 +9580,7 @@ function placeHidingCover(h) {
 function hidingPath(sx,sz,gx,gz) {
   const original=state.doorsOpen;state.doorsOpen={...original};
   try{
-    for(const door of doorList())if(!door.isFront&&!door.noClose&&levelOf(door.x)===levelOf(sx)&&(!door.locked||state.inventory[door.keyId]))state.doorsOpen[door.id]=true;
+    for(const door of doorList())if(!door.isFront&&!door.noClose&&!isServiceDoorLatched(door)&&levelOf(door.x)===levelOf(sx)&&(!door.locked||state.inventory[door.keyId]))state.doorsOpen[door.id]=true;
     return entityPath(sx,sz,gx,gz);
   }finally{state.doorsOpen=original;}
 }
@@ -9588,7 +9629,7 @@ function movePastHiding(e,dt,hunter) {
   if(route.path.length>1&&Math.hypot(e.x-route.path[1][0]-.5,e.z-route.path[1][1]-.5)<.18)route.path.shift();
   const next=route.path.length>1?{x:route.path[1][0]+.5,z:route.path[1][1]+.5}:route.goal;
   const door=doorAtCell(Math.floor(next.x),Math.floor(next.z));
-  if(door&&!isDoorOpen(door)&&!door.isFront&&(!door.locked||state.inventory[door.keyId])&&Math.hypot(e.x-door.x,e.z-door.y)<1.6){state.doorsOpen[door.id]=true;playDoorCreak(door);}
+  if(door&&!isDoorOpen(door)&&!door.isFront&&!isServiceDoorLatched(door)&&(!door.locked||state.inventory[door.keyId])&&Math.hypot(e.x-door.x,e.z-door.y)<1.6){state.doorsOpen[door.id]=true;playDoorCreak(door);}
   const dx=next.x-e.x,dz=next.z-e.z,distance=Math.hypot(dx,dz),ox=e.x,oz=e.z;
   if(distance>.01){const step=Math.min((hunter?1.5:1.35)*dt,distance);entityStep(e,dx/distance*step,dz/distance*step);e.facing=Math.atan2(dx,dz);}
   route.step-=dt;

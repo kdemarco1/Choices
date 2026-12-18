@@ -215,7 +215,10 @@ const SCARES = [
 const apt = (id) => APT_DEFS.find((a) => a.id === id).ox;
 const note = (id, name, paper, sloppy, seed) => ITEMS.push({ id, name, note: true, hidden: true, paper, sloppy, seed });
 const trinket = (id, name) => ITEMS.push({ id, name, trinket: true, hidden: true });
-ITEMS.push({ id: "apt3Key", name: "Key 3", key: true, hidden: true });
+ITEMS.push(
+  { id: "apt3Key", name: "Key 3", key: true, hidden: true },
+  { id: "apt1Key", name: "Key 1", key: true, hidden: true },
+);
 ["a2Batt", "a3Batt", "a3Batt2", "jBatt"].forEach((id) => ITEMS.push({ id, name: "Batteries", hidden: true }));
 // apartment 2 (the family that left in a hurry)
 trinket("a2Photo", "Family Photo");
@@ -269,8 +272,8 @@ const APT_SPOTS = [
 ];
 // What each spot holds: an item id, or null (empty, you only find that out by looking).
 const LOOT = {
-  apt2: { bed: "johnKey" },
-  apt3: { desk: "a3Photo", drawer: "a3Box" },
+  apt2: { bed: "johnKey", under: "apt3Key" },
+  apt3: { desk: "a3Photo", drawer: "a3Box", under: ["apt1Key", "a3Batt"] },
   john: { under: "jBatt" },
 };
 // Writing scrawled on John's walls (readable). rot: the way the writing faces (0 = south, PI/2 = east, PI = north)
@@ -472,3 +475,13 @@ ITEMS.push(
   { id: "kitchenTinB", name: "Tin Can", can: true, x: 35.28, y: 2.63, h: 0.76 },
   { id: "vacantSpare", name: "Batteries", x: 23.23, y: 11.05, h: 0.79 },
 );
+
+// A staggered route links Apartment 5, Apartment 1 and the lobby.
+const GROUND_SERVICE_PASSAGE = { c: 15, r: 11 };
+DOORS.push({
+  id: "groundServiceDoor", x: 11.5, y: 12.5, frameYaw: Math.PI / 2,
+  latchFromRoom: true, label: "Open Door", interactionDistance: 1.4, style: "fire",
+  baseColor: "#35483e", frame: "#242b24", handle: "pushbar", kick: true,
+  creak: 0.85, creakTone: 3400, creakGain: 0.75,
+});
+ITEMS.push({ id: "groundServiceTin", name: "Tin Can", can: true, x: 12.32, y: 10.46, h: 0.77 });
