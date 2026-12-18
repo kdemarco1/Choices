@@ -24,6 +24,22 @@ const state = {
 };
 
 const keys = new Set();
+let gameplayMs = 0;
+const gameplayTimers = [];
+
+function canAdvanceWorld() {
+  return state.phase === "explore" || state.phase === "breaker";
+}
+function afterGameplay(callback, ms) {
+  gameplayTimers.push({ at: gameplayMs + ms, callback });
+  gameplayTimers.sort((a, b) => a.at - b.at);
+}
+function advanceGameplayClock(dt) {
+  gameplayMs += dt * 1000;
+  while (canAdvanceWorld() && gameplayTimers.length && gameplayTimers[0].at <= gameplayMs) {
+    gameplayTimers.shift().callback();
+  }
+}
 
 // ---- batteries are rare: only a handful are left in the whole building ----
 // Kept: the staff room, John's flat, the cellar arrival, the second floor, one maze dead end, the nest and the finale room.
@@ -37,8 +53,6 @@ const MOUSE_SENSITIVITY = 0.0022;
 const PITCH_LIMIT = 1.3; // radians, keeps the camera from flipping past vertical
 const PLAYER_RADIUS = 0.24;
 const INTERACT_DIST = 1.15;
-var loopOn = false; // true once the real game loop is running
-var ambience = false, ambSaved = null; // settings screen: the game draws an apartment beside the menu
 const EYE_HEIGHT = 1.5;
 const CROUCH_DROP = 0.95; // hold C: the eyes go this much lower
 let stamina = 1, exhausted = false, staminaDelay = 0, loudT = 0; // sprint breath, and how loud the last noise was
@@ -210,6 +224,7 @@ let masterGain = null;
 var caughtAnim = null; // (var: resetRun can run before the rest of the file has)
 let ambientGains = [];
 let muffleLp = null, muffleGain = null, dryBus = null, lastMuffle = false; // hiding muffles the world; your own breath and heartbeat stay dry
+let worldAudioBus = null, readerAudioBus = null, audioRunning = null;
 let footstepTimer = 0;
 let noiseBuf = null;
 let lockedDoorBuffer = null; // the recorded locked-door rattle
@@ -230,10 +245,16 @@ function initAudio() {
     masterGain = audioCtx.createGain();
     masterGain.gain.value = state.settings.volume;
     const realDest = audioCtx.destination;
+    worldAudioBus = audioCtx.createGain();
+    worldAudioBus.gain.value = 0;
+    worldAudioBus.connect(realDest);
+    readerAudioBus = audioCtx.createGain();
+    readerAudioBus.gain.value = state.settings.volume;
+    readerAudioBus.connect(realDest);
     muffleLp = audioCtx.createBiquadFilter(); muffleLp.type = "lowpass"; muffleLp.frequency.value = 22000; muffleLp.Q.value = 0.5;
     muffleGain = audioCtx.createGain(); muffleGain.gain.value = 1;
-    masterGain.connect(muffleLp); muffleLp.connect(muffleGain); muffleGain.connect(realDest);
-    dryBus = audioCtx.createGain(); dryBus.gain.value = state.settings.volume; dryBus.connect(realDest);
+    masterGain.connect(muffleLp); muffleLp.connect(muffleGain); muffleGain.connect(worldAudioBus);
+    dryBus = audioCtx.createGain(); dryBus.gain.value = state.settings.volume; dryBus.connect(worldAudioBus);
     Object.defineProperty(audioCtx, "destination", { value: masterGain, configurable: true });
   } catch (e) {}
   noiseBuf = audioCtx.createBuffer(1, Math.floor(audioCtx.sampleRate * 0.1), audioCtx.sampleRate);
@@ -310,7 +331,20 @@ function initAudio() {
 
 function setSoundEnabled(on) {
   state.settings.soundOn = on;
+  syncGameAudio();
   syncAmbient();
+}
+
+function syncGameAudio() {
+  if (!audioCtx || audioCtx.state === "closed") return;
+  const gameAudio = state.settings.soundOn && (canAdvanceWorld() || state.phase === "caught" || state.phase === "elevride");
+  if (worldAudioBus) worldAudioBus.gain.value = gameAudio ? 1 : 0;
+  const shouldRun = !!(gameAudio || state.settings.soundOn &&
+    (state.phase === "story" || (state.phase === "reading" && tapeRun)));
+  if (audioRunning === shouldRun) return;
+  audioRunning = shouldRun;
+  const pending = shouldRun ? audioCtx.resume() : audioCtx.suspend();
+  pending.catch(() => {});
 }
 
 // The background hum only plays while you're actually exploring — silent on the
@@ -410,9 +444,10 @@ function playVoice(id, gain, cool) {
   voiceCool = now + (cool || 2.5);
 }
 
-function audioReady() {
+function audioReady(forTape = false) {
   if (!audioCtx || !state.settings.soundOn) return false;
-  if (audioCtx.state === "suspended") audioCtx.resume();
+  if (forTape ? state.phase !== "reading" : !canAdvanceWorld() && state.phase !== "caught" && state.phase !== "elevride") return false;
+  if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
   return true;
 }
 
@@ -792,7 +827,7 @@ function playJingle() {
 }
 function playKnock() {
   playFootstep(false);
-  setTimeout(() => playFootstep(false), 140);
+  afterGameplay(() => playFootstep(false), 140);
 }
 
 function toggleFlashlight() {
@@ -861,15 +896,28 @@ function addLog(entry) {
 // ---- screen switching -----------------------------------------------------
 
 function showScreen(id) {
+  const pausedSettings = id === "screen-settings" && state.settingsReturnTo === "paused";
   ["screen-title", "screen-settings", "Story-screen", "screen-explore"].forEach((s) => {
-    document.getElementById(s).classList.toggle("hidden", s !== id);
+    document.getElementById(s).classList.toggle("hidden", s !== id && !(pausedSettings && s === "screen-explore"));
   });
-  setAmbience(id === "screen-settings");
+  document.getElementById("screen-explore").inert = pausedSettings;
+  syncMenuState();
+}
+function syncMenuState() {
+  document.body.classList.toggle("game-menu-open", !canAdvanceWorld());
+  syncGameAudio();
+}
+function clearMenuMovement() {
+  keys.clear();
+  moveVX = moveVZ = padMoveX = padMoveY = 0;
+  padSprint = padCrouch = false;
 }
 
 // ---- title screen -----------------------------------------------------------
 
 function resetRun() {
+  gameplayMs = 0;
+  gameplayTimers.length = 0;
   state.hideExitGrace = 0;
   clearFurnitureViews();
   if (caughtAnim) { camera.rotation.x = 0; camera.rotation.z = 0; }
@@ -911,6 +959,7 @@ function resetRun() {
   scareBlackout = 0;
   eventTimer = 25;
   lastScareT = -999;
+  fakeoutAt = 0;
   lastEventKind = "";
   stingIdx = 0;
   voiceCool = 0;
@@ -934,32 +983,42 @@ document.getElementById("title-settings-button").addEventListener("click", () =>
   state.phase = "settings";
   showScreen("screen-settings");
   renderSettings();
+  document.querySelector("[data-settings-tab][aria-pressed='true']").focus();
 });
 
 document.getElementById("settings-back-button").addEventListener("click", () => {
+  rebindAction = null;
   if (state.settingsReturnTo === "paused") {
     state.phase = "paused";
     showScreen("screen-explore");
+    document.getElementById("pause-resume-button").focus();
   } else {
     state.phase = "title";
     showScreen("screen-title");
+    document.getElementById("title-settings-button").focus();
   }
 });
 
 // ---- pause menu ---------------------------------------------------------------
 
 function openPauseMenu() {
+  if (state.phase !== "explore") return;
   state.phase = "paused";
-  keys.clear();
+  clearMenuMovement();
+  syncMenuState();
   document.getElementById("pause-overlay").classList.remove("hidden");
+  document.getElementById("pause-resume-button").focus();
   if (document.pointerLockElement === renderer.domElement) {
     document.exitPointerLock();
   }
 }
 
 function closePauseMenu() {
+  if (state.phase !== "paused") return;
   document.getElementById("pause-overlay").classList.add("hidden");
   state.phase = "explore";
+  clearMenuMovement();
+  syncMenuState();
   renderer.domElement.requestPointerLock();
 }
 
@@ -967,8 +1026,10 @@ document.getElementById("pause-resume-button").addEventListener("click", closePa
 
 document.getElementById("pause-settings-button").addEventListener("click", () => {
   state.settingsReturnTo = "paused";
+  state.phase = "settings";
   showScreen("screen-settings");
   renderSettings();
+  document.querySelector("[data-settings-tab][aria-pressed='true']").focus();
 });
 
 document.getElementById("pause-leave-button").addEventListener("click", () => {
@@ -1055,6 +1116,7 @@ function applySettings() {
   ambientLight.intensity = 0.14 * b;
   if (masterGain) masterGain.gain.value = state.settings.volume;
   if (dryBus) dryBus.gain.value = state.settings.volume;
+  if (readerAudioBus) readerAudioBus.gain.value = state.settings.volume;
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * [1, 0.75, 0.5][state.settings.res || 0]); // sharpness
   try { resizeRenderer(); } catch (e) {} // (not ready yet while the page is still loading)
 }
@@ -1092,6 +1154,7 @@ function pollGamepad(dt) {
       camera.rotation.x = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, camera.rotation.x - ly * 2.0 * state.settings.sens * dt));
     } else padMoveX = padMoveY = 0;
     if (press[0]) handleInteract();
+    if (state.phase !== "explore") return;
     if (press[2]) toggleFlashlight();
     if (press[3]) cycleHeld();
     if (padButtonEdge(5)) useBatteries();
@@ -1103,6 +1166,7 @@ function pollGamepad(dt) {
     if (ph === "title" && press[0]) click("title-start-button");
     else if (ph === "story" && press[0]) document.getElementById("Story-screen").click();
     else if (ph === "paused" && (press[0] || press[9])) closePauseMenu();
+    else if (ph === "settings" && press[1]) click("settings-back-button");
     else if (ph === "inventory" && (press[1] || press[8] || press[9])) closeInventory();
     else if (ph === "reading" && (press[0] || press[1])) closeReader();
     else if (ph === "caught" && press[0]) click("caught-retry-button");
@@ -1114,66 +1178,69 @@ function pollGamepad(dt) {
 // ---- settings screen ---------------------------------------------------------
 
 const SHARP_NAMES = ["Sharp", "Balanced", "Soft (faster)"];
-function ensureExtraSettings() {
-  if (document.getElementById("toggle-shake")) return;
-  const anchor = document.getElementById("toggle-prompts");
-  const mk = (label, id, onClick) => {
-    const l = document.createElement("label"); l.className = "label"; l.textContent = label; l.htmlFor = id;
-    const b = document.createElement("button"); b.id = id; b.className = "toggle-button"; b.addEventListener("click", onClick);
-    anchor.after(l); l.after(b);
-  };
-  mk("Sharpness", "toggle-res", () => { state.settings.res = ((state.settings.res || 0) + 1) % 3; applySettings(); saveSettings(); renderSettings(); });
-  mk("Camera shake", "toggle-shake", () => { state.settings.shake = !state.settings.shake; saveSettings(); renderSettings(); });
+const SETTINGS_RANGES = [["set-brightness", "brightness"], ["set-sens", "sens"], ["set-volume", "volume"]];
+const settingsTabs = [...document.querySelectorAll("[data-settings-tab]")];
+function selectSettingsTab(tab) {
+  rebindAction = null;
+  settingsTabs.forEach((button) => {
+    const selected = button === tab;
+    button.setAttribute("aria-pressed", selected);
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
+  });
+  renderSettings();
+}
+function renderSettingValue(id, value) {
+  document.getElementById(id + "-value").textContent = Math.round(value * 100) + "%";
 }
 function renderSettings() {
-  ensureExtraSettings();
-  const shb = document.getElementById("toggle-shake");
-  shb.textContent = state.settings.shake ? "On" : "Off"; shb.className = "toggle-button " + (state.settings.shake ? "on" : "off");
-  const rsb = document.getElementById("toggle-res");
-  rsb.textContent = SHARP_NAMES[state.settings.res || 0]; rsb.className = "toggle-button on";
-  const btn = document.getElementById("toggle-prompts");
-  btn.textContent = state.settings.showPrompts ? "On" : "Off";
-  btn.className = "toggle-button " + (state.settings.showPrompts ? "on" : "off");
-  const sb = document.getElementById("toggle-sound");
-  sb.textContent = state.settings.soundOn ? "On" : "Off";
-  sb.className = "toggle-button " + (state.settings.soundOn ? "on" : "off");
-  [["set-brightness", "brightness"], ["set-sens", "sens"], ["set-volume", "volume"]].forEach(([id, k]) => {
-    const el = document.getElementById(id);
-    if (el) el.value = state.settings[k];
+  const paused = state.settingsReturnTo === "paused";
+  document.getElementById("settings-pause-status").classList.toggle("hidden", !paused);
+  document.getElementById("settings-back-button").textContent = paused ? "Back to Pause" : "Back to Title";
+  document.getElementById("toggle-res").textContent = SHARP_NAMES[state.settings.res || 0];
+  [["toggle-shake", "shake"], ["toggle-prompts", "showPrompts"], ["toggle-sound", "soundOn"]].forEach(([id, key]) => {
+    const button = document.getElementById(id);
+    const enabled = state.settings[key];
+    button.textContent = enabled ? "On" : "Off";
+    button.setAttribute("aria-pressed", enabled);
+  });
+  SETTINGS_RANGES.forEach(([id, key]) => {
+    document.getElementById(id).value = state.settings[key];
+    renderSettingValue(id, state.settings[key]);
   });
   const list = document.getElementById("bind-list");
-  if (list) {
-    list.innerHTML = "";
-    ACTIONS.forEach(([id, label]) => {
-      const row = document.createElement("div");
-      row.className = "bind-row";
-      const span = document.createElement("span");
-      span.textContent = label;
-      const bt = document.createElement("button");
-      bt.className = "toggle-button on";
-      bt.textContent = rebindAction === id ? "press a key..." : kn(id);
-      bt.addEventListener("click", () => { rebindAction = id; renderSettings(); });
-      row.appendChild(span);
-      row.appendChild(bt);
-      list.appendChild(row);
-    });
-  }
+  const focusedAction = document.activeElement?.dataset.bindAction;
+  list.replaceChildren();
+  ACTIONS.forEach(([id, label]) => {
+    const row = document.createElement("div");
+    row.className = "bind-row";
+    const span = document.createElement("span");
+    span.textContent = label;
+    const button = document.createElement("button");
+    button.dataset.bindAction = id;
+    button.textContent = rebindAction === id ? "Press a key…" : kn(id);
+    button.setAttribute("aria-label", label + ", " + button.textContent);
+    button.addEventListener("click", () => { rebindAction = id; renderSettings(); });
+    row.append(span, button);
+    list.appendChild(row);
+    if (id === focusedAction) button.focus({ preventScroll: true });
+  });
 }
-[["set-brightness", "brightness"], ["set-sens", "sens"], ["set-volume", "volume"]].forEach(([id, k]) => {
+settingsTabs.forEach((tab) => tab.addEventListener("click", () => selectSettingsTab(tab)));
+SETTINGS_RANGES.forEach(([id, k]) => {
   const el = document.getElementById(id);
   if (!el) return;
   el.addEventListener("input", () => {
     state.settings[k] = parseFloat(el.value);
     applySettings();
+    renderSettingValue(id, state.settings[k]);
     saveSettings();
   });
 });
 const resetBindsBtn = document.getElementById("reset-binds");
-if (resetBindsBtn) resetBindsBtn.addEventListener("click", () => { state.settings.binds = {}; rebuildKeyMap(); saveSettings(); renderSettings(); });
+resetBindsBtn.addEventListener("click", () => { rebindAction = null; state.settings.binds = {}; rebuildKeyMap(); saveSettings(); renderSettings(); });
 
 
 document.getElementById("toggle-sound").addEventListener("click", () => {
-  initAudio();
   setSoundEnabled(!state.settings.soundOn);
   saveSettings();
   renderSettings();
@@ -1181,6 +1248,17 @@ document.getElementById("toggle-sound").addEventListener("click", () => {
 
 document.getElementById("toggle-prompts").addEventListener("click", () => {
   state.settings.showPrompts = !state.settings.showPrompts;
+  saveSettings();
+  renderSettings();
+});
+document.getElementById("toggle-res").addEventListener("click", () => {
+  state.settings.res = ((state.settings.res || 0) + 1) % SHARP_NAMES.length;
+  applySettings();
+  saveSettings();
+  renderSettings();
+});
+document.getElementById("toggle-shake").addEventListener("click", () => {
+  state.settings.shake = !state.settings.shake;
   saveSettings();
   renderSettings();
 });
@@ -1211,7 +1289,6 @@ function enterExplore(at) {
   camera.rotation.x = 0;
   buildWorld();
   clock.start();
-  loopOn = true;
   renderer.setAnimationLoop(gameLoop);
   renderer.domElement.requestPointerLock();
   if (!at) runOpening();
@@ -1601,9 +1678,9 @@ function swingImpact() {
   if (boards && !state.flags.boardsChopped && bd < 1.7 && (bx * fx + bz * fz) / bd > 0.5) {
     state.flags.boardsChopped = true;
     playWoodCrack();
-    setTimeout(playWoodCrack, 240);
-    setTimeout(playWoodCrack, 520);
-    setTimeout(() => buildWorld(), 600);
+    afterGameplay(playWoodCrack, 240);
+    afterGameplay(playWoodCrack, 520);
+    afterGameplay(() => buildWorld(), 600);
   } else {
     // a dull thud into the air or a wall
     playFootstep(false);
@@ -1675,11 +1752,13 @@ let deskLamp = null; // set in buildWorld(); flickers in the game loop
 let deskLampFlickerTimer = 0;
 
 let postFX = null; // bloom / light shafts / lens dirt pass (null = plain rendering)
+let frameNeedsRender = true;
 function resizeRenderer() {
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   if (postFX) postFX.resize();
+  frameNeedsRender = true;
 }
 resizeRenderer();
 window.addEventListener("resize", resizeRenderer);
@@ -3416,8 +3495,8 @@ function playScoreBeat(vol) {
 let lastEventKind = "";
 let lastScareT = -999;
 var fakeoutAt = 0;
-function markScare() { lastScareT = performance.now() / 1000; try { threatHit(0.7); } catch (e) {} if (Math.random() < 0.3) fakeoutAt = lastScareT + 10 + Math.random() * 8; /* sometimes a false alarm follows */ if (typeof dir !== "undefined") { dir.heat += 0.25; dir.quiet = Math.max(dir.quiet, 18 + Math.random() * 20); dir.calmFor = 0; } if (typeof joltCamera === "function" && state.phase === "explore") joltCamera(0.7); }
-function sinceScare() { return performance.now() / 1000 - lastScareT; }
+function markScare() { lastScareT = gameplayMs / 1000; try { threatHit(0.7); } catch (e) {} if (Math.random() < 0.3) fakeoutAt = lastScareT + 10 + Math.random() * 8; /* sometimes a false alarm follows */ if (typeof dir !== "undefined") { dir.heat += 0.25; dir.quiet = Math.max(dir.quiet, 18 + Math.random() * 20); dir.calmFor = 0; } if (typeof joltCamera === "function" && state.phase === "explore") joltCamera(0.7); }
+function sinceScare() { return gameplayMs / 1000 - lastScareT; }
 // a heavy door shutting somewhere far off in the building
 function playDistantSlam() {
   if (!audioReady()) return;
@@ -3445,7 +3524,7 @@ function playOverhead() {
   if (!audioReady()) return;
   const count = 4 + Math.floor(Math.random() * 4);
   for (let i = 0; i < count; i++) {
-    setTimeout(() => {
+    afterGameplay(() => {
       if (!audioReady()) return;
       const t = audioCtx.currentTime;
       const n = audioCtx.createBufferSource();
@@ -3481,7 +3560,7 @@ function updateMusic(dt) {
     musicStep++;
     musicTimer = (2.4 - tension * 1.6) * (0.7 + Math.random() * 0.8);
   }
-  if (fakeoutAt && performance.now() / 1000 >= fakeoutAt && state.phase === "explore" && !state.hiding && !directorBusy() && state.flags.entitySeen) { fakeoutAt = 0; playFakeout(); }
+  if (fakeoutAt && gameplayMs / 1000 >= fakeoutAt && state.phase === "explore" && !state.hiding && !directorBusy() && state.flags.entitySeen) { fakeoutAt = 0; playFakeout(); }
   // things in the building: a slam far off, footsteps overhead, a knock in the pipes, a light stutter.
   // Random kind and timing each run, never right after a real scare, and never the same thing twice in a row.
   eventTimer -= dt;
@@ -3495,7 +3574,7 @@ function updateMusic(dt) {
       lastEventKind = k;
       directorSpend(k);
       if (k === "slam") playDistantSlam();
-      else if (k === "knock") { playKnock(); setTimeout(playKnock, 420 + Math.random() * 300); }
+      else if (k === "knock") { playKnock(); afterGameplay(playKnock, 420 + Math.random() * 300); }
       else if (k === "skitter") playSkitter();
       else if (k === "dark") { scareBlackout = 0.35 + Math.random() * 0.3; joltCamera(0.4); }
       else if (k === "steps") playOverhead();
@@ -3837,7 +3916,7 @@ function updateDust(dt) {
   const fz = -Math.cos(yawObject.rotation.y);
   for (let i = 0; i < DUST_N; i++) {
     const k = i * 3;
-    dustPos[k] += dustVel[k] * dt + Math.sin(performance.now() / 900 + i) * 0.0006;
+    dustPos[k] += dustVel[k] * dt + Math.sin(gameplayMs / 900 + i) * 0.0006;
     dustPos[k + 1] += dustVel[k + 1] * dt;
     dustPos[k + 2] += dustVel[k + 2] * dt;
     const dx = dustPos[k] - p.x, dz = dustPos[k + 2] - p.z;
@@ -3873,7 +3952,9 @@ function updateDust(dt) {
       frames.push(img);
     }
     let n = 0;
-    const timer = setInterval(() => ctx.putImageData(frames[(n = (n + 1) % frames.length)], 0, 0), 85);
+    const timer = setInterval(() => {
+      if (canAdvanceWorld()) ctx.putImageData(frames[(n = (n + 1) % frames.length)], 0, 0);
+    }, 85);
     if (timer && timer.unref) timer.unref();
   } catch (e) {}
 })();
@@ -4096,7 +4177,7 @@ function updateFinale(dt) {
   if (finale.stare >= ENTITY_STARE_LIMIT) {
     finale.mode = "dying";
     finale.die = 1.4;
-    setTimeout(() => playVoice("exhale", 0.8, 1), 1500);
+    afterGameplay(() => playVoice("exhale", 0.8, 1), 1500);
     m.scale.y = 1;
     return;
   }
@@ -5156,7 +5237,7 @@ function addStaffRoom() {
 }
 function updateFlies(dt) {
   if (!flies.length) return;
-  const T = performance.now() / 1000;
+  const T = gameplayMs / 1000;
   flies.forEach((f) => {
     const a = T * f.sp + f.ph;
     f.m.position.set(
@@ -6132,7 +6213,7 @@ function canStand(x, z) {
   return !(isWall(x - r, z - r) || isWall(x + r, z - r) || isWall(x - r, z + r) || isWall(x + r, z + r) || isWall(x, z - r) || isWall(x, z + r) || isWall(x - r, z) || isWall(x + r, z));
 }
 function tryMovePlayer(dt) {
-  if (state.activeNpc || state.flags.tut === "open" || state.transition || state.hiding) {
+  if (state.phase !== "explore" || state.activeNpc || state.flags.tut === "open" || state.transition || state.hiding) {
     moveVX = moveVZ = 0;
     return; // frozen mid-dialogue, or tucked into a locker
   }
@@ -6189,7 +6270,7 @@ function tryMovePlayer(dt) {
   bobPhase += dt * speedNow * 3.0;
   if (Math.floor(bobPhase / Math.PI) !== prevStep && speedNow > 0.4) playFootstep(isOutside() || crouchK > 0.5);
   if (sprintK > 0.5) sprintRun += dt;
-  else if (sprintRun > 0) { if (sprintRun > 1.5) { playVoice("pant", 0.65, 1); setTimeout(() => playVoice("pant", 0.4, 1), 1100); } sprintRun = 0; } // winded after a run
+  else if (sprintRun > 0) { if (sprintRun > 1.5) { playVoice("pant", 0.65, 1); afterGameplay(() => playVoice("pant", 0.4, 1), 1100); } sprintRun = 0; } // winded after a run
   if (sprintK > 0.9) { sprintTime += dt; if (sprintTime > 3.5) { sprintTime = 0; playVoice("pant", 0.5, 6); } } else sprintTime = Math.max(0, sprintTime - dt);
   bedTick += dt; if (bedTick > 1) { bedTick = 0; updateBed(); }
   const wantAmp = Math.min(1, speedNow / MOVE_SPEED) * (1 + 0.45 * sprintK) * (1 - 0.5 * crouchK);
@@ -6231,7 +6312,7 @@ function updateDoorAnimation(dt) {
     let cur = pivot.rotation.y - frameYaw, v = doorVel[door.id] || 0;
     if (Math.abs(target - cur) < 0.002 && Math.abs(v) < 0.02) { pivot.rotation.y = frameYaw + target; doorVel[door.id] = 0; return; }
     // critically damped: the leaf is slow to start, gathers weight, then eases into its stop. Heavier doors (lower creak) swing slower.
-    const closing = target === 0, slammed = closing && (doorFastUntil[door.id] || 0) > performance.now();
+    const closing = target === 0, slammed = closing && (doorFastUntil[door.id] || 0) > gameplayMs;
     const w = 6.5 * (door.creak || 1) * (closing ? (slammed ? 2.4 : 0.6) : 1), n = Math.max(1, Math.ceil(dt / 0.016)), h = dt / n; // you ease a door shut, slower than you swing it open
     const lo = Math.min(0, target), hi = Math.max(0, target);
     for (let i = 0; i < n; i++) { v += (w * w * (target - cur) - 2 * w * v) * h; cur += v * h; if (cur < lo || cur > hi) { cur = Math.max(lo, Math.min(hi, cur)); v = 0; } }
@@ -6708,7 +6789,7 @@ function onPointerLockChange() {
 }
 
 function onMouseMove(e) {
-  if (document.pointerLockElement !== renderer.domElement || state.activeNpc || state.hiding) return;
+  if (state.phase !== "explore" || document.pointerLockElement !== renderer.domElement || state.activeNpc || state.hiding) return;
   yawObject.rotation.y -= e.movementX * MOUSE_SENSITIVITY * state.settings.sens;
   camera.rotation.x -= e.movementY * MOUSE_SENSITIVITY * state.settings.sens;
   camera.rotation.x = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, camera.rotation.x));
@@ -6717,7 +6798,7 @@ function onMouseMove(e) {
 document.addEventListener("pointerlockchange", onPointerLockChange);
 document.addEventListener("mousemove", onMouseMove);
 document.addEventListener("mousedown", (e) => {
-  if (e.button !== 0 || document.pointerLockElement !== renderer.domElement) return;
+  if (state.phase !== "explore" || e.button !== 0 || document.pointerLockElement !== renderer.domElement) return;
   const t = state.phase === "explore" && !state.activeNpc && !state.transition ? nearestInteractable() : null;
   if (t && t.label) handleInteract();
   else swingAxe();
@@ -7128,7 +7209,7 @@ function handleInteract(pre) {
   if (!pre && !(target.type === "fixture" && target.id === "elevator")) {
     const rf = reachFor(target);
     if (rf && rf.low) { startReach({ ...rf, cb: () => handleInteract(target) }); return; }
-    if (rf && rf.line) setTimeout(() => maria(rf.key, rf.line), 400);
+    if (rf && rf.line) afterGameplay(() => maria(rf.key, rf.line), 400);
   }
 
   if (target.type === "fixture") {
@@ -7193,8 +7274,8 @@ function handleInteract(pre) {
       if (state.held === "axe") {
         state.flags.boardsChopped = true;
         playKnock();
-        setTimeout(playKnock, 220);
-        setTimeout(playKnock, 460);
+        afterGameplay(playKnock, 220);
+        afterGameplay(playKnock, 460);
         buildWorld();
       } else {
         playKnock();
@@ -7220,7 +7301,7 @@ function handleInteract(pre) {
       openPaper(GUEST_PAPER);
     } else if (h.id === "radio") {
       playStatic();
-      setTimeout(() => openPaper(RADIO_PAPER), 700);
+      afterGameplay(() => openPaper(RADIO_PAPER), 700);
     } else if (h.id === "breaker") {
       if (state.flags.powerOn) addLog("The power is on.");
       else flipPowerSwitch();
@@ -7270,12 +7351,12 @@ function collectItem(id) {
   if (!item.note) showPickup(item.name);
   if (item.note) openPaper(item);
   if (item.name === "Batteries") state.batteries += 1;
-  if (item.can) { state.cans = (state.cans || 0) + 1; setTimeout(() => hintOnce("throw", "Press " + kn("throw") + " to throw it. Noise draws things away."), 900); }
-  if (id === "elevKey") setTimeout(spawnGrinner, 1200); // the thing that guards the key wakes up
+  if (item.can) { state.cans = (state.cans || 0) + 1; afterGameplay(() => hintOnce("throw", "Press " + kn("throw") + " to throw it. Noise draws things away."), 900); }
+  if (id === "elevKey") afterGameplay(spawnGrinner, 1200); // the thing that guards the key wakes up
   if (id === "flashlight" || (id === "axe" && !state.held)) state.held = id;
   if (id === "flashlight") {
     state.inventory.hands = true; // empty hands, so there's always something to switch to
-    setTimeout(() => hintOnce("inv", kn("inv") + ": inventory   " + kn("flash") + ": flashlight   " + kn("switch") + ": switch item"), 900);
+    afterGameplay(() => hintOnce("inv", kn("inv") + ": inventory   " + kn("flash") + ": flashlight   " + kn("switch") + ": switch item"), 900);
   }
   if (!item.hidden) buildWorld(); // remove the collected item's marker from the scene (hidden ones have none)
 }
@@ -7301,27 +7382,29 @@ function tutorialCheck() {
 }
 
 function cycleHeld() {
-  if (state.phase === "inventory") setTimeout(renderInventory, 0);
   const owned = HELD_ORDER.filter((id) => state.inventory[id]);
   if (owned.length < 2) return;
   const i = owned.indexOf(state.held);
   equip(owned[(i + 1) % owned.length]);
+  if (state.phase === "inventory") renderInventory();
 }
 
 function renderInventory() {
   const hint = document.getElementById("inventory-hint");
-  if (hint) {
-    const t = state.flags.tut;
-    hint.innerHTML =
-      t === "switch1"
-        ? "F turns the flashlight on and off.<br />Caps Lock changes the item in your hand.<br /><b>Press Caps Lock now.</b>"
-        : t === "switch2"
-          ? "Your hands are empty.<br /><b>Press Caps Lock again</b> to take the flashlight back out."
-          : kn("switch") + ": switch item in hand<br />" + kn("inv") + " or Esc: close" + (state.batteries > 0 ? "<br /><b>Batteries: press Use here, or " + kn("battery") + " any time</b>" : "");
-  }
-  const list = document.getElementById("inventory-list");
-  list.innerHTML = "";
-  const add = (name, btnLabel, onClick, disabled) => {
+  const tutorial = state.flags.tut;
+  const switchKey = kn("switch");
+  const close = document.getElementById("inventory-close-button");
+  close.disabled = Boolean(tutorial);
+  hint.textContent = tutorial === "switch1" ? "Equip Empty Hands or press " + switchKey + " to put the flashlight away."
+    : tutorial === "switch2" ? "Equip the flashlight or press " + switchKey + " again. " + kn("flash") + " toggles its beam during play."
+    : switchKey + " switches equipment. " + (boundKey("inv") === "tab" ? "Esc or I closes the inventory." : kn("inv") + " or Esc closes the inventory.");
+  const equipment = document.getElementById("inventory-equipment");
+  const supplies = document.getElementById("inventory-supplies");
+  const keysList = document.getElementById("inventory-keys");
+  const notes = document.getElementById("inventory-notes");
+  const insideList = document.getElementById("inventory-list").contains(document.activeElement);
+  [equipment, supplies, keysList, notes].forEach((section) => section.replaceChildren());
+  const add = (section, name, btnLabel, onClick, disabled = false) => {
     const row = document.createElement("div");
     row.className = "inv-row";
     const span = document.createElement("span");
@@ -7331,31 +7414,56 @@ function renderInventory() {
       const b = document.createElement("button");
       b.className = "choice-button";
       b.textContent = btnLabel;
-      b.disabled = !!disabled;
+      b.disabled = disabled;
+      b.setAttribute("aria-label", btnLabel + " " + name);
       b.addEventListener("click", onClick);
       row.appendChild(b);
     }
-    list.appendChild(row);
+    section.appendChild(row);
+    return row;
   };
   HELD_ORDER.filter((id) => state.inventory[id]).forEach((id) => {
     const name = HELD_NAMES[id];
-    add(name, state.held === id ? "In hand" : "Equip", () => { equip(id); renderInventory(); }, state.held === id);
+    const inHand = state.held === id;
+    const row = add(equipment, name, inHand ? "In hand" : "Equip", () => { equip(id); renderInventory(); }, inHand || Boolean(state.hiding));
+    row.classList.toggle("is-equipped", inHand);
   });
-  if (state.cans > 0) add(`Tin Cans x${state.cans}`, null);
+  if (state.inventory.flashlight) {
+    const charge = document.createElement("div");
+    charge.className = "inventory-charge";
+    const meter = document.createElement("meter");
+    meter.max = 100;
+    meter.low = 25;
+    meter.high = 50;
+    meter.optimum = 100;
+    meter.value = state.batteryLevel;
+    meter.setAttribute("aria-label", "Flashlight charge");
+    charge.append("Charge", meter, Math.round(state.batteryLevel) + "%");
+    supplies.appendChild(charge);
+  }
+  if (state.cans > 0) add(supplies, `Tin cans ×${state.cans}`);
   if (state.batteries > 0) {
-    add(`Batteries x${state.batteries}`, "Use", () => {
-      useBatteries();
-      renderInventory();
-    }, state.batteryLevel >= 100);
+    add(supplies, `Batteries ×${state.batteries}`, "Use", () => {
+      if (useBatteries()) renderInventory();
+    }, !state.inventory.flashlight || state.batteryLevel >= 100 || Boolean(state.hiding));
   }
   const noteDate = (it) => { const m = /^(Sept|Oct)\s+(\d+)/.exec(it.paper || ""); return m ? (m[1] === "Oct" ? 100 : 0) + +m[2] : 0; }; // oldest first
-  ITEMS.filter((it) => it.note && state.inventory[it.id]).sort((p, q) => noteDate(p) - noteDate(q)).forEach((it) => add(it.name, it.tape ? "Play" : "Read", () => {
-    document.getElementById("inventory-overlay").classList.add("hidden");
-    openPaper(it);
-  }));
-  if (state.inventory.staffKey) add("Staff Key", null);
-  ITEMS.filter((it) => (it.key || it.trinket) && state.inventory[it.id]).forEach((it) => add(it.name, null));
-  if (!list.children.length) add("Empty", null);
+  ITEMS.filter((it) => it.note && state.inventory[it.id]).sort((p, q) => noteDate(p) - noteDate(q)).forEach((it) => {
+    add(notes, it.name, it.tape ? "Play" : "Read", () => openPaper(it));
+  });
+  if (state.inventory.staffKey) add(keysList, "Staff Key");
+  ITEMS.filter((it) => (it.key || it.trinket) && state.inventory[it.id]).forEach((it) => add(keysList, it.name));
+  const handles = ["handle0", "handle1", "handle2"].filter((id) => state.inventory[id]).length;
+  if (handles) add(keysList, `Iron handles ×${handles}`);
+  [[equipment, "No equipment"], [supplies, "No supplies"], [keysList, "Nothing collected"], [notes, "Nothing collected"]].forEach(([section, label]) => {
+    if (section.children.length) return;
+    const empty = document.createElement("p");
+    empty.className = "inventory-empty";
+    empty.textContent = label;
+    section.appendChild(empty);
+  });
+  renderKnown();
+  if (insideList) focusInventory();
 }
 
 let pickupTimer = null;
@@ -7368,16 +7476,24 @@ function showPickup(name) {
 }
 
 function openReader(title, lines) {
-  state.phase = "reading";
-  keys.clear();
+  beginReading();
   document.getElementById("reader-title").textContent = title;
   document.getElementById("reader-body").textContent = lines.join("\n");
   document.getElementById("reader-overlay").classList.remove("hidden");
-  if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+  document.getElementById("reader-close").focus();
 }
 
 // ---- tapes: a handheld screen with static, John's voice as a transcript that frays, and a hiss under it ----
 let tapeRun = null;
+let readerReturnToInventory = false;
+function beginReading() {
+  readerReturnToInventory = state.phase === "inventory";
+  document.getElementById("inventory-overlay").classList.add("hidden");
+  state.phase = "reading";
+  clearMenuMovement();
+  syncMenuState();
+  if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+}
 function stopTape() {
   if (!tapeRun) return;
   tapeRun.stop = true;
@@ -7396,14 +7512,17 @@ function playTape(it, canvas) {
   const g = Math.min(2, (it.sloppy || 0.5) + 0.3); // how badly the recording is coming apart
   const run = { stop: false, t0: performance.now(), nodes: [], iv: 0 };
   tapeRun = run;
-  if (audioReady()) {
+  syncGameAudio();
+  if (audioReady(true) && readerAudioBus) {
+    const output = audioCtx.createGain();
+    output.connect(readerAudioBus);
     const n = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), gn = audioCtx.createGain();
     n.buffer = noiseBuf; n.loop = true; bp.type = "bandpass"; bp.frequency.value = 3200; bp.Q.value = 0.6; gn.gain.value = 0.05 + g * 0.02;
-    n.connect(bp).connect(gn).connect(audioCtx.destination); n.start();
+    n.connect(bp).connect(gn).connect(output); n.start();
     const hum = audioCtx.createOscillator(), hg = audioCtx.createGain();
-    hum.type = "sawtooth"; hum.frequency.value = 50; hg.gain.value = 0.02; hum.connect(hg).connect(audioCtx.destination); hum.start();
-    run.nodes.push(n, hum);
-    run.iv = setInterval(() => { if (Math.random() < 0.35 + g * 0.2) playWhisper(0.2 + g * 0.1); }, 2400);
+    hum.type = "sawtooth"; hum.frequency.value = 50; hg.gain.value = 0.02; hum.connect(hg).connect(output); hum.start();
+    run.nodes.push(n, hum, output);
+    run.iv = setInterval(() => { if (Math.random() < 0.35 + g * 0.2) playWhisper(0.2 + g * 0.1, output); }, 2400);
   }
   const frame = () => {
     if (run.stop || document.getElementById("paper-overlay").classList.contains("hidden")) { if (!run.stop) stopTape(); return; }
@@ -7537,7 +7656,7 @@ function maria(key, text) {
   if (!state.flags.said) state.flags.said = {};
   if (state.flags.said[key]) return;
   state.flags.said[key] = true;
-  setTimeout(() => { try { showMessage("\u201c" + text + "\u201d"); } catch (e) {} }, 350);
+  afterGameplay(() => { try { showMessage("\u201c" + text + "\u201d"); } catch (e) {} }, 350);
 }
 function reachFor(t) {
   if (t.type === "item") {
@@ -7564,10 +7683,10 @@ function reachFor(t) {
 // no frame round notes, tapes, the journal or the reader: just the page
 (function(){ const st = document.createElement("style"); st.textContent = "#paper-canvas,#paper-overlay :not(button),#reader-overlay :not(button),#paper-overlay .dialogue-box,#reader-overlay .dialogue-box{border:0!important;box-shadow:none!important;outline:0!important;}"; document.head.appendChild(st); })();
 function openPaper(it) {
-  state.phase = "reading";
-  keys.clear();
-  const pc = document.getElementById("paper-canvas");
   stopTape();
+  beginReading();
+  const pc = document.getElementById("paper-canvas");
+  document.getElementById("paper-overlay").classList.remove("hidden");
   if (it.journal) openJournal(it, pc);
   else if (it.tape) playTape(it, pc);
   else {
@@ -7575,17 +7694,24 @@ function openPaper(it) {
     if (it.draw) it.draw(pc);
     else drawPaper(pc, it.paper, it.sloppy, it.seed);
   }
-  document.getElementById("paper-overlay").classList.remove("hidden");
-  if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
+  document.getElementById("paper-close").focus();
 }
 
 function closeReader() {
+  if (state.phase !== "reading") return;
   stopTape();
   journalState = null;
   document.getElementById("paper-overlay").classList.add("hidden");
   document.getElementById("reader-overlay").classList.add("hidden");
-  state.phase = "explore";
-  renderer.domElement.requestPointerLock();
+  if (readerReturnToInventory) {
+    readerReturnToInventory = false;
+    openInventory();
+  } else {
+    state.phase = "explore";
+    clearMenuMovement();
+    syncMenuState();
+    renderer.domElement.requestPointerLock();
+  }
 }
 
 document.getElementById("reader-close").addEventListener("click", closeReader);
@@ -7604,7 +7730,7 @@ function say(text, ms) { // Maria thinking out loud, a line at the bottom of the
 function runOpening() {
   if (openingSeen) return;
   openingSeen = true;
-  const at = (ms, fn) => setTimeout(() => { if (state.phase === "explore" || state.phase === "inventory") fn(); }, ms);
+  const at = (ms, fn) => afterGameplay(() => { if (state.phase === "explore") fn(); }, ms);
   at(9500, () => { try { playMusicBox(); } catch (e) {} });
   at(15500, () => { try { playScrape(); } catch (e) {} });
 }
@@ -7625,8 +7751,8 @@ function updateStory(dt) {
   if (!state.flags.arrived) state.flags.arrived = {};
   if (lvl > 0 && !state.flags.arrived[lvl]) {
     state.flags.arrived[lvl] = true;
-    if (lvl === 1) setTimeout(() => { if (state.phase !== "explore") return; try { playBang(); } catch (e) {} say("That wasn't me.", 2600); markScare(); }, 3500);
-    else setTimeout(() => { if (state.phase !== "explore") return; try { playMusicBox(); } catch (e) {} say("It's warm down here.", 3000); }, 3500);
+    if (lvl === 1) afterGameplay(() => { if (state.phase !== "explore") return; try { playBang(); } catch (e) {} say("That wasn't me.", 2600); markScare(); }, 3500);
+    else afterGameplay(() => { if (state.phase !== "explore") return; try { playMusicBox(); } catch (e) {} say("It's warm down here.", 3000); }, 3500);
   }
 }
 function currentGoal() {
@@ -7655,29 +7781,42 @@ const CLUE_LINES = [
   ["nestNote", "They were people once. The light hurts them."],
 ];
 function renderKnown() {
-  const el = document.getElementById("inventory-known") || (() => {
-    const d = document.createElement("div"); d.id = "inventory-known";
-    d.style.cssText = "margin-top:14px;padding-top:10px;border-top:1px solid #4a4030;font-size:13px;line-height:1.5;text-align:left;max-width:360px";
-    document.getElementById("inventory-list").after(d); return d;
-  })();
-  const lines = CLUE_LINES.filter(([id]) => state.inventory[id]).map(([, t]) => "\u2022 " + t);
-  el.innerHTML = "<b style='letter-spacing:.08em'>WHERE I AM</b><br>" + currentGoal() + (lines.length ? "<br><br><b style='letter-spacing:.08em'>WHAT I KNOW</b><br>" + lines.join("<br>") : "");
+  document.getElementById("inventory-goal").textContent = currentGoal();
+  const list = document.getElementById("inventory-known");
+  list.replaceChildren();
+  CLUE_LINES.filter(([id]) => state.inventory[id]).forEach(([, line]) => {
+    const entry = document.createElement("li");
+    entry.textContent = line;
+    list.appendChild(entry);
+  });
+  document.getElementById("inventory-clues").classList.toggle("hidden", !list.children.length);
 }
 
+function focusInventory() {
+  const button = state.flags.tut && document.querySelector("#inventory-equipment button:not(:disabled)");
+  (button || document.getElementById("inventory-title")).focus({ preventScroll: true });
+}
 function openInventory() {
+  if (state.phase !== "explore" && state.phase !== "reading") return;
   if (state.flags.tut === "open") state.flags.tut = "switch1";
   state.phase = "inventory";
-  keys.clear();
-  renderInventory(); renderKnown();
+  clearMenuMovement();
+  syncMenuState();
+  renderInventory();
   document.getElementById("inventory-overlay").classList.remove("hidden");
+  focusInventory();
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
 }
 
 function closeInventory() {
+  if (state.phase !== "inventory" || state.flags.tut) return;
   document.getElementById("inventory-overlay").classList.add("hidden");
   state.phase = "explore";
+  clearMenuMovement();
+  syncMenuState();
   renderer.domElement.requestPointerLock();
 }
+document.getElementById("inventory-close-button").addEventListener("click", closeInventory);
 
 // ---- keyboard input -----------------------------------------------------------
 
@@ -7690,6 +7829,7 @@ window.addEventListener("keydown", (e) => {
   }
 
   if (key === "escape") {
+    if (e.repeat) return;
     if (state.activeNpc) {
       closeDialogue();
     } else if (state.phase === "explore") {
@@ -7700,14 +7840,21 @@ window.addEventListener("keydown", (e) => {
       if (!state.flags.tut) closeInventory();
     } else if (state.phase === "reading") {
       closeReader();
+    } else if (state.phase === "settings") {
+      document.getElementById("settings-back-button").click();
     }
     return;
   }
 
-  if ((key === "tab" || key === "i") && !e.repeat) {
+  const inventoryKey = key === "tab" || key === "i";
+  if (inventoryKey && state.phase === "explore" && !state.activeNpc) {
     e.preventDefault();
-    if (state.phase === "explore" && !state.activeNpc) openInventory();
-    else if (state.phase === "inventory" && !state.flags.tut) closeInventory();
+    if (!e.repeat) openInventory();
+    return;
+  }
+  if (inventoryKey && state.phase === "inventory" && e.key !== "Tab") {
+    e.preventDefault();
+    if (!e.repeat) closeInventory();
     return;
   }
   if (state.phase === "reading") {
@@ -8260,8 +8407,8 @@ function pressBreaker(i) {
   renderBreaker();
   if (b.on.every(Boolean)) {
     b.done = true;
-    setTimeout(playKnock, 120);
-    setTimeout(() => {
+    afterGameplay(playKnock, 120);
+    afterGameplay(() => {
       if (state.phase !== "breaker") return;
       closeBreaker();
       state.phase = "explore";
@@ -8287,19 +8434,19 @@ function flipPowerSwitch() {
   const lamp = new THREE.PointLight(0xffe9c0, 1.6, 14, 2);
   lamp.position.set(52.0, 2.4, 5.5);
   worldGroup.add(lamp);
-  const t0 = performance.now();
+  const t0 = gameplayMs;
   const tick = () => {
     if (!lamp.parent) return;
-    const t = (performance.now() - t0) / 1000;
+    const t = (gameplayMs - t0) / 1000;
     if (t < 4.0) lamp.intensity = 1.6;
     else if (t < 5.0) lamp.intensity = Math.random() < 0.5 ? 1.6 : 0.15 + Math.random() * 0.3; // it stutters
     else {
       worldGroup.remove(lamp);
       playClick();
-      setTimeout(playKnock, 150);
+      afterGameplay(playKnock, 150);
       return;
     }
-    setTimeout(tick, 60);
+    afterGameplay(tick, 60);
   };
   tick();
 }
@@ -8314,7 +8461,7 @@ function restorePower() {
     state.entity.timer = 14;
   }
   playClick();
-  setTimeout(playKnock, 200);
+  afterGameplay(playKnock, 200);
   buildWorld();
 }
 
@@ -8889,8 +9036,8 @@ function playGrowl(vol) {
   lp.connect(g).connect(audioCtx.destination);
 }
 // a breathy whisper that never quite makes words: formant-swept noise
-function playWhisper(vol) {
-  if (!audioReady()) return;
+function playWhisper(vol, output) {
+  if (!audioReady(Boolean(output))) return;
   const t = audioCtx.currentTime, v = vol || 1;
   for (let k = 0; k < 4; k++) {
     const at = t + k * 0.28 + Math.random() * 0.12;
@@ -8899,7 +9046,7 @@ function playWhisper(vol) {
     bp.type = "bandpass"; bp.Q.value = 6; bp.frequency.setValueAtTime(700 + Math.random() * 500, at); bp.frequency.linearRampToValueAtTime(1500 + Math.random() * 1500, at + 0.22);
     bp2.type = "highpass"; bp2.frequency.value = 500;
     g.gain.setValueAtTime(0.0001, at); g.gain.exponentialRampToValueAtTime(0.1 * v, at + 0.07); g.gain.exponentialRampToValueAtTime(0.0001, at + 0.25);
-    n.connect(bp).connect(bp2).connect(g).connect(audioCtx.destination);
+    n.connect(bp).connect(bp2).connect(g).connect(output || audioCtx.destination);
     n.start(at); n.stop(at + 0.27);
   }
 }
@@ -9183,7 +9330,7 @@ function updateScares(dt) {
     }
   }
   // flickering emergency lights and swaying chains
-  const T = performance.now() / 1000;
+  const T = gameplayMs / 1000;
   flickerLights.forEach((f) => {
     const n = Math.sin(T * 23 + f.phase) * Math.sin(T * 7.3 + f.phase * 2);
     f.light.intensity = f.base * (n > 0.55 ? 0.1 : 0.75 + 0.25 * Math.sin(T * 3 + f.phase));
@@ -9642,6 +9789,7 @@ function movePastHiding(e,dt,hunter) {
 function ensureBars() {
   if (barEl) return;
   hideEl = document.createElement("div");
+  hideEl.id = "hiding-view";
   hideEl.style.cssText = "position:fixed;inset:0;pointer-events:none;display:none;z-index:40;background:linear-gradient(#000 0 35%,transparent 35% 65%,#000 65% 100%),linear-gradient(90deg,#000 0 22%,transparent 22% 78%,#000 78% 100%);";
   const frame = document.createElement("div"); frame.style.cssText = "position:absolute;left:22%;right:22%;top:35%;bottom:35%;border:10px solid #252a26;box-sizing:border-box;box-shadow:inset 0 0 18px #000;";
   hideEl.appendChild(frame);
@@ -9708,7 +9856,7 @@ function playCanHit(x, z, k) {
 // ...then it rattles and rolls to a stop
 function playCanRoll(x, z) {
   if (!audioReady()) return;
-  [[0.1, 0.5], [0.23, 0.38], [0.4, 0.26], [0.63, 0.16], [0.95, 0.09]].forEach(([off, k]) => setTimeout(() => playCanHit(x, z, k), off * 1000));
+  [[0.1, 0.5], [0.23, 0.38], [0.4, 0.26], [0.63, 0.16], [0.95, 0.09]].forEach(([off, k]) => afterGameplay(() => playCanHit(x, z, k), off * 1000));
   const t = audioCtx.currentTime, out = spatialNode(x, z, 1.4);
   const n = audioCtx.createBufferSource(), bp = audioCtx.createBiquadFilter(), g = audioCtx.createGain();
   n.buffer = noiseBuf; n.loop = true; bp.type = "bandpass"; bp.frequency.setValueAtTime(700, t + 0.1); bp.frequency.linearRampToValueAtTime(320, t + 1.2); bp.Q.value = 1.2;
@@ -10193,8 +10341,8 @@ function addTV() {
 function runTV() {
   if (!tvProp) return;
   tvProp.on = 6.5; // seconds of static
-  playStatic(); setTimeout(playStatic, 2000); setTimeout(playStatic, 4000);
-  setTimeout(() => { try { playKnock(); } catch (e) {} }, 6500);
+  playStatic(); afterGameplay(playStatic, 2000); afterGameplay(playStatic, 4000);
+  afterGameplay(() => { try { playKnock(); } catch (e) {} }, 6500);
 }
 function killNearestTube(x, z) {
   let best = null, bd = 4;
@@ -10206,28 +10354,28 @@ function killNearestTube(x, z) {
 // the lobby lights gutter and die once you are well down the hall: the way back is dark from here on
 function killLobbyLights() {
   const lobby = fluoLights.filter((l) => l.position.z >= 10);
-  [0.25, 1, 0.1, 1, 0.4, 0].forEach((v, i) => setTimeout(() => lobby.forEach((l) => { l.userData.base = (l.userData.orig || (l.userData.orig = l.userData.base || 20)) * v; }), i * 140));
-  setTimeout(() => { state.flags.lobbyDead = true; if (fluoTubeMat) fluoTubeMat.color.set(0x1c1d1c); try { playShatter(); } catch (e) {} }, 6 * 140);
+  [0.25, 1, 0.1, 1, 0.4, 0].forEach((v, i) => afterGameplay(() => lobby.forEach((l) => { l.userData.base = (l.userData.orig || (l.userData.orig = l.userData.base || 20)) * v; }), i * 140));
+  afterGameplay(() => { state.flags.lobbyDead = true; if (fluoTubeMat) fluoTubeMat.color.set(0x1c1d1c); try { playShatter(); } catch (e) {} }, 6 * 140);
   dir.quiet = Math.max(dir.quiet, 12);
 }
 // a quiet false alarm: heavy steps close in from somewhere out of sight, then stop. Nothing comes.
 function playFakeout() {
   if (!audioReady()) return;
   const p = yawObject.position, px = p.x, pz = p.z, a = Math.random() * Math.PI * 2;
-  for (let i = 0; i < 5; i++) setTimeout(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureStep(px + Math.cos(a) * (9 - i * 1.1), pz + Math.sin(a) * (9 - i * 1.1)); } catch (e) {} }, i * 700);
-  setTimeout(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureBreath(px + Math.cos(a) * 4.2, pz + Math.sin(a) * 4.2, 0.2); } catch (e) {} }, 3700);
+  for (let i = 0; i < 5; i++) afterGameplay(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureStep(px + Math.cos(a) * (9 - i * 1.1), pz + Math.sin(a) * (9 - i * 1.1)); } catch (e) {} }, i * 700);
+  afterGameplay(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureBreath(px + Math.cos(a) * 4.2, pz + Math.sin(a) * 4.2, 0.2); } catch (e) {} }, 3700);
 }
 const EVENT_SCARES = [
-  { id: "doorSlam", test: (p) => afterProp("lamp", 9) && state.doorsOpen.apt2 && inApt2(p.x, p.z), run: () => { state.doorsOpen.apt2 = false; doorFastUntil.apt2 = performance.now() + 1500; playBang(); markScare(); } },
+  { id: "doorSlam", test: (p) => afterProp("lamp", 9) && state.doorsOpen.apt2 && inApt2(p.x, p.z), run: () => { state.doorsOpen.apt2 = false; doorFastUntil.apt2 = gameplayMs + 1500; playBang(); markScare(); } },
   { id: "tv", test: (p) => afterProp("chair", 8) && p.x > 13 && p.x < 16 && p.z < 4.4, run: runTV },
-  { id: "run", test: (p) => levelOf(p.x) === 0 && Math.hypot(p.x - 9.0, p.z - 5.6) < 1.2, run: () => { for (let i = 0; i < 12; i++) setTimeout(() => playFootstep(false), i * 150); setTimeout(() => playKnock(), 1900); } },
+  { id: "run", test: (p) => levelOf(p.x) === 0 && Math.hypot(p.x - 9.0, p.z - 5.6) < 1.2, run: () => { for (let i = 0; i < 12; i++) afterGameplay(() => playFootstep(false), i * 150); afterGameplay(() => playKnock(), 1900); } },
   { id: "phone", test: (p) => levelOf(p.x) === 1 && Math.hypot(p.x - 32, p.z - 5.5) < 1.2, run: () => playPhoneRing(4) },
   // hallway: a door you never opened is standing open behind you; later, the lobby lights die as you walk away from them
   { id: "openDoor", test: (p) => state.flags.beenApt2 && levelOf(p.x) === 0 && p.z > 5 && p.z < 9 && p.x > 6 && p.x < 20 && !state.doorsOpen.room5 && Math.hypot(17.5 - p.x, 9.5 - p.z) > 5.5 && (-Math.sin(yawObject.rotation.y) * (17.5 - p.x) - Math.cos(yawObject.rotation.y) * (9.5 - p.z)) < 0, run: () => { state.doorsOpen.room5 = true; } },
   { id: "lobbyDies", test: (p) => levelOf(p.x) === 0 && p.x > 14 && p.z > 5 && p.z < 9.5 && !!state.inventory.flashlight && state.batteryLevel > 15 && !state.hiding && !state.flags.lobbyDead, run: killLobbyLights },
   { id: "tube", test: (p) => levelOf(p.x) === 1 && Math.hypot(p.x - 37.5, p.z - 5.5) < 1.0, run: () => killNearestTube(38.8, 5.5) },
 ];
-function afterProp(id, s) { return state.flags.props && state.flags.props[id] && performance.now() - (propFired[id] || 0) > s * 1000; }
+function afterProp(id, s) { return state.flags.props && state.flags.props[id] && gameplayMs - (propFired[id] || 0) > s * 1000; }
 function updateEvents(dt) {
   if (state.phase !== "explore" || state.transition) return;
   if (tvProp) { // the static on the screen
@@ -10245,7 +10393,7 @@ function updateEvents(dt) {
   if (inApt2(p.x, p.z)) state.flags.beenApt2 = true;
   for (const ev of EVENT_SCARES) {
     if (state.flags.props[ev.id] || !ev.test(p)) continue;
-    state.flags.props[ev.id] = true; propFired[ev.id] = performance.now();
+    state.flags.props[ev.id] = true; propFired[ev.id] = gameplayMs;
     ev.run();
     break;
   }
@@ -10258,7 +10406,7 @@ function updateProps(dt) {
     const o = propObjs[def.id];
     if (!o) return;
     if (o.t < 0 && !state.flags.props[def.id] && Math.hypot(p.x - def.trigger.x, p.z - def.trigger.z) < def.trigger.r) {
-      state.flags.props[def.id] = true; propFired[def.id] = performance.now(); o.t = 0; o.hit = false;
+      state.flags.props[def.id] = true; propFired[def.id] = gameplayMs; o.t = 0; o.hit = false;
       if (def.id === "chair") playScrape();
     }
     if (o.t < 0 || o.t >= 99) return;
@@ -10322,10 +10470,10 @@ function updatePhantom(dt) {
   const r = Math.random();
   if (r < 0.4) { // footsteps that come closer, then stop dead
     const n = 5 + Math.floor(Math.random() * 5);
-    for (let i = 0; i < n; i++) setTimeout(() => { if (levelOf(yawObject.position.x) === 2) playFootstep(i < n - 3); }, i * (520 - i * 25));
+    for (let i = 0; i < n; i++) afterGameplay(() => { if (levelOf(yawObject.position.x) === 2) playFootstep(i < n - 3); }, i * (520 - i * 25));
   } else if (r < 0.6) playScrape();
   else if (r < 0.8) playMoan();
-  else { playWhisper(0.5); setTimeout(() => playSkitter(), 900 + Math.random() * 1200); }
+  else { playWhisper(0.5); afterGameplay(() => playSkitter(), 900 + Math.random() * 1200); }
 }
 function updateHusks(dt) {
   if (state.phase !== "explore" || state.flags.tut === "open" || state.flags.finale) return;
@@ -10452,51 +10600,23 @@ function updateHusks(dt) {
 
 const clock = new THREE.Clock();
 
-// before a run starts there is no game loop: a tiny one just draws the apartment beside the settings menu
-function ambienceLoop() {
-  applyAmbiencePose();
-  try { if (postFX) postFX.render(0.016); else renderer.render(scene, camera); } catch (e) { renderer.render(scene, camera); }
-  drawAmbience();
-}
-function setAmbience(on) {
-  if (on === ambience) return;
-  ambience = on;
-  if (!loopOn) renderer.setAnimationLoop(on ? ambienceLoop : null);
-  if (on) {
-    if (!worldGroup.children.length) buildWorld(); // title screen has no world yet
-    ambSaved = { x: yawObject.position.x, y: yawObject.position.y, z: yawObject.position.z, ry: yawObject.rotation.y, rx: camera.rotation.x };
-  } else if (ambSaved) {
-    yawObject.position.set(ambSaved.x, ambSaved.y, ambSaved.z);
-    yawObject.rotation.y = ambSaved.ry;
-    camera.rotation.x = ambSaved.rx;
-    ambSaved = null;
-  }
-}
-// a slow, drifting view of apartment 2 by moonlight, only when the player is on the ground floor
-function applyAmbiencePose() {
-  if (!ambSaved || levelOf(ambSaved.x) !== 0) return;
-  const t = performance.now() / 1000;
-  yawObject.position.set(7.2 + Math.sin(t * 0.11) * 0.15, EYE_HEIGHT, 3.3);
-  yawObject.rotation.y = 0.15 + Math.sin(t * 0.17) * 0.2;
-  camera.rotation.x = -0.04 + Math.sin(t * 0.13) * 0.02;
-}
-function drawAmbience() {
-  const cv = document.getElementById("settings-view");
-  if (!cv || cv.offsetWidth === 0) return;
-  const w = Math.round(cv.offsetWidth * Math.min(1.5, window.devicePixelRatio || 1));
-  const h = Math.round(cv.offsetHeight * Math.min(1.5, window.devicePixelRatio || 1));
-  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-  const src = renderer.domElement;
-  if (!src.width || !src.height) return;
-  const s = Math.max(w / src.width, h / src.height); // cover
-  const dw = src.width * s, dh = src.height * s;
-  cv.getContext("2d").drawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
-}
-
 function gameLoop() {
   const dt = Math.min(0.1, clock.getDelta());
-  if (ambience) applyAmbiencePose();
-  pollGamepad(dt);
+  const wasActive = canAdvanceWorld();
+  pollGamepad(wasActive ? dt : 0);
+  syncGameAudio();
+  if (wasActive && canAdvanceWorld()) advanceGameplayClock(dt);
+  if (!wasActive || !canAdvanceWorld()) {
+    if (state.phase === "caught" && caughtAnim && !caughtAnim.shown) {
+      updateCaughtAnim(dt);
+      applyTension(0);
+      syncAmbient();
+      renderGameFrame(0);
+    } else if (frameNeedsRender && !document.getElementById("screen-explore").classList.contains("hidden")) {
+      renderGameFrame(0);
+    }
+    return;
+  }
   tryMovePlayer(dt);
   checkJohnRoom();
   updateStory(dt);
@@ -10523,10 +10643,9 @@ function gameLoop() {
   updateDust(dt);
   updateMusic(dt);
   doorShake = Math.max(0, doorShake - dt);
-  if (doorShake > 0) camera.rotation.z += Math.sin(performance.now() / 18) * 0.012 * (doorShake / 0.4);
+  if (doorShake > 0) camera.rotation.z += Math.sin(gameplayMs / 18) * 0.012 * (doorShake / 0.4);
   updateJolt(dt);
   updateFlashSway(dt);
-  updateCaughtAnim(dt);
   updateReach(dt);
   updateProps(dt);
   updateEvents(dt);
@@ -10554,6 +10673,11 @@ function gameLoop() {
   ambientLight.intensity += (ambientTarget - ambientLight.intensity) * Math.min(1, dt * 4); // no sudden jump at the door
 
   updateInteractPrompt();
+  renderGameFrame(dt);
+}
+
+function renderGameFrame(dt) {
+  frameNeedsRender = false;
   if (postFX) {
     try {
       postFX.render(dt);
@@ -10564,7 +10688,6 @@ function gameLoop() {
       renderer.render(scene, camera);
     }
   } else renderer.render(scene, camera);
-  if (ambience) drawAmbience();
 }
 
 // ---- boot --------------------------------------------------------------------

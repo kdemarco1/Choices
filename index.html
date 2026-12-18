@@ -23,33 +23,57 @@
     </section>
 
     <!-- Settings screen -->
-    <section id="screen-settings" class="screen hidden">
-      <div class="settings-layout">
-        <div class="settings-box">
-          <h1>Settings</h1>
-          <div class="settings-cols">
-            <div class="settings-col">
-              <label class="label" for="set-brightness">Brightness</label>
+    <section id="screen-settings" class="screen menu-backdrop hidden">
+      <div class="menu-panel settings-panel" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header class="menu-header">
+          <h1 id="settings-title">Settings</h1>
+          <span id="settings-pause-status" class="menu-status hidden">Game paused</span>
+        </header>
+        <nav class="settings-nav" aria-label="Settings categories">
+          <button type="button" data-settings-tab="display" aria-controls="settings-display" aria-pressed="true">Display</button>
+          <button type="button" data-settings-tab="sound" aria-controls="settings-sound" aria-pressed="false">Audio</button>
+          <button type="button" data-settings-tab="controls" aria-controls="settings-controls" aria-pressed="false">Controls</button>
+        </nav>
+        <div class="menu-content settings-content">
+          <section id="settings-display">
+            <div class="setting-row setting-slider">
+              <label for="set-brightness">Brightness</label>
+              <output id="set-brightness-value" for="set-brightness"></output>
               <input id="set-brightness" type="range" min="0.6" max="2" step="0.05" value="1" />
-              <label class="label" for="set-sens">Mouse sensitivity</label>
-              <input id="set-sens" type="range" min="0.3" max="2.5" step="0.05" value="1" />
-              <label class="label" for="set-volume">Volume</label>
+            </div>
+            <div class="setting-row"><label for="toggle-res">Render sharpness</label><button id="toggle-res" class="toggle-button"></button></div>
+            <div class="setting-row"><label for="toggle-shake">Camera shake</label><button id="toggle-shake" class="toggle-button"></button></div>
+            <div class="setting-row"><label for="toggle-prompts">Interaction prompts</label><button id="toggle-prompts" class="toggle-button"></button></div>
+          </section>
+          <section id="settings-sound" hidden>
+            <div class="setting-row setting-slider">
+              <label for="set-volume">Volume</label>
+              <output id="set-volume-value" for="set-volume"></output>
               <input id="set-volume" type="range" min="0" max="1" step="0.05" value="1" />
-              <label class="label" for="toggle-sound">Sound</label>
-              <button id="toggle-sound" class="toggle-button"></button>
-              <label class="label" for="toggle-prompts">On-screen interact prompts</label>
-              <button id="toggle-prompts" class="toggle-button"></button>
-              <p class="settings-text small">Look with the mouse (click the view first). Esc pauses. Gamepad: sticks move and look, A interact, X flashlight, Y switch item, triggers run, Select inventory, Start pause.</p>
             </div>
-            <div class="settings-col">
-              <label class="label">Keys (click one, then press the new key)</label>
-              <div id="bind-list" class="bind-grid"></div>
-              <button id="reset-binds" class="secondary-button">Reset keys</button>
+            <div class="setting-row"><label for="toggle-sound">Game audio</label><button id="toggle-sound" class="toggle-button"></button></div>
+          </section>
+          <section id="settings-controls" hidden>
+            <div class="setting-row setting-slider">
+              <label for="set-sens">Mouse sensitivity</label>
+              <output id="set-sens-value" for="set-sens"></output>
+              <input id="set-sens" type="range" min="0.3" max="2.5" step="0.05" value="1" />
             </div>
-          </div>
-          <button id="settings-back-button" class="secondary-button">Back</button>
+            <div class="setting-row settings-key-header">
+              <h2>Keyboard</h2>
+              <button id="reset-binds" class="choice-button">Reset keys</button>
+            </div>
+            <p class="menu-help">Select a key to change it. Press Esc to cancel.</p>
+            <div id="bind-list" class="bind-grid"></div>
+            <details class="menu-details">
+              <summary>Gamepad controls</summary>
+              <p>Sticks move and look. A interacts, X toggles the flashlight, Y switches equipment, RB reloads, triggers run, and holding the right stick button crouches. Select opens inventory and Start pauses.</p>
+            </details>
+          </section>
         </div>
-        <canvas id="settings-view"></canvas>
+        <footer class="menu-footer">
+          <button id="settings-back-button" class="secondary-button">Back</button>
+        </footer>
       </div>
     </section>
 
@@ -70,84 +94,3 @@
         <div id="battery-hud" class="battery-hud hidden">
           <div class="battery-icon">
             <div class="battery-body">
-              <div id="battery-fill" class="battery-fill"></div>
-            </div>
-            <div class="battery-nub"></div>
-          </div>
-          <span id="battery-pct" class="battery-pct">100%</span>
-        </div>
-        <div id="pickup-popup" class="pickup-popup"></div>
-        <div id="tutorial-banner" class="tutorial-banner hidden">Press <b>TAB</b> to open your inventory</div>
-        <div id="interact-prompt" class="interact-prompt hidden"></div>
-        <div id="fear-vignette" class="fear-vignette"></div>
-        <div id="pointer-lock-hint" class="pointer-lock-hint hidden">Click to look around</div>
-
-        <div id="caption" class="caption"></div>
-
-        <div id="dialogue-overlay" class="overlay hidden">
-          <div class="dialogue-box">
-            <div id="dialogue-speaker" class="speaker"></div>
-            <div id="dialogue-text" class="dialogue-text"></div>
-            <div id="dialogue-choices" class="choice-list"></div>
-            <button id="dialogue-exit" class="exit-button">Step back (Esc)</button>
-          </div>
-        </div>
-
-        <div id="pause-overlay" class="overlay overlay-center hidden">
-          <div class="dialogue-box pause-box">
-            <h1>Paused</h1>
-            <button id="pause-resume-button" class="primary-button">Resume</button>
-            <button id="pause-settings-button" class="secondary-button">Settings</button>
-            <button id="pause-leave-button" class="secondary-button">Leave Game</button>
-          </div>
-        </div>
-
-        <div id="inventory-overlay" class="overlay overlay-center hidden">
-          <div class="dialogue-box pause-box">
-            <h1>Inventory</h1>
-            <div id="inventory-list"></div>
-            <p id="inventory-hint" class="inv-hint">Caps Lock: switch item in hand<br />Tab or Esc: close</p>
-          </div>
-        </div>
-
-        <div id="paper-overlay" class="overlay overlay-center hidden">
-          <div style="text-align:center;background:none;border:none;box-shadow:none;padding:0">
-            <canvas id="paper-canvas" width="512" height="640" style="height:min(72vh,640px);width:auto;max-width:90vw;box-shadow:0 6px 24px #000a;"></canvas>
-            <div><button id="paper-close" class="secondary-button" style="margin-top:14px">Close (E)</button></div>
-          </div>
-        </div>
-
-        <div id="reader-overlay" class="overlay overlay-center hidden">
-          <div class="dialogue-box pause-box">
-            <h1 id="reader-title"></h1>
-            <div id="reader-body" style="white-space: pre-line; text-align: left; line-height: 1.7; margin-bottom: 16px;"></div>
-            <button id="reader-close" class="secondary-button">Close (E)</button>
-          </div>
-        </div>
-
-        <div id="transition-fade" class="transition-fade hidden"></div>
-
-        <div id="ending-overlay" class="overlay overlay-center hidden" style="background:#000;z-index:200;flex-direction:column">
-          <div id="ending-lines" class="ending-lines"></div>
-          <h1 id="ending-title" class="hidden">THE END</h1>
-          <p id="ending-stats" class="ending-stats"></p>
-          <button id="ending-return" class="primary-button hidden">Return to Title</button>
-        </div>
-
-        <div id="caught-overlay" class="overlay overlay-center hidden">
-          <div class="dialogue-box pause-box">
-            <h1>It found you.</h1>
-            <button id="caught-retry-button" class="primary-button">Try Again</button>
-            <button id="caught-leave-button" class="secondary-button">Leave Game</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-  </div>
-
-  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
-  <script src="js/data.js"></script>
-  <script src="js/game.js"></script>
-</body>
-</html>
