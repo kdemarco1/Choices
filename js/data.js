@@ -305,7 +305,7 @@ const F2_ROOMS = [
   { id: "f2s1", side: "S", c0: 23, w: 4, door: 24, plate: "14", layout: "vacant", wall: "f2d", floor: "plankDark", color: "#8a7f62",
     spots: [{ u: 1.0, v: 1.9, label: "Examine Chair", text: "It faces the corner. The seat is warm." }] },
   { id: "f2s2", side: "S", c0: 28, w: 4, door: 29, plate: "15", layout: "tv", wall: "f2b", floor: "carpet", color: "#3e4a52",
-    spots: [{ u: 2.0, v: 1.0, label: "Turn On TV", text: "Static. Then, for a second, this hallway." }] },
+    spots: [{ u: 2.9, v: 1.2, label: "Set TV Timer", upstairsTv: true }] },
   { id: "f2s3", side: "S", c0: 33, w: 4, door: 34, plate: "16", layout: "nursery", wall: "f2a", floor: "carpet", locked: true, keyId: "f2Key", color: "#4c3a34",
     spots: [{ u: 1.2, v: 1.3, label: "Read Note", paper: "Sept 30\nthe baby stopped crying\nweeks ago.\nthe mobile still turns.\ni hear it at 3am.\nit plays the {same four notes}", sloppy: 0.9, seed: 142 }] },
   { id: "f2s4", side: "S", c0: 38, w: 4, door: 39, plate: "17", layout: "bathroom", wall: "f2c", floor: "tile", color: "#8a7f62",
@@ -327,6 +327,7 @@ F2_ROOMS.forEach((r, ri) => {
     const p = f2Pos(r, s.u, s.v);
     const h = { id: r.id + "_" + i, x: p.x, y: p.y, label: s.label };
     if (s.paper) h.paper = { paper: s.paper, sloppy: s.sloppy || 0.4, seed: s.seed || 150 + i };
+    else if (s.upstairsTv) h.upstairsTv = true;
     else h.text = s.text;
     HOTSPOTS.push(h);
   });
@@ -456,3 +457,18 @@ const SERVICE_BELL = {
 };
 HOTSPOTS.push(SERVICE_BELL);
 const SERVICE_PATROL = [{ x: 54.5, z: 6.5 }, { x: 58.5, z: 5.5 }, { x: 61.5, z: 6.5 }];
+
+// Apartments 14 and 15 share a gap left by unfinished maintenance work.
+const UPSTAIRS_PASSAGE = { c: 27, r: 11 };
+MAP[UPSTAIRS_PASSAGE.r][UPSTAIRS_PASSAGE.c] = 0;
+
+const UPSTAIRS_TV = {
+  soundX: 30, soundZ: 11.65, approachX: 30.5, approachZ: 10.5,
+  delay: 4, duration: 4, recovery: 28, range: 19,
+};
+
+ITEMS.push(
+  { id: "kitchenTinA", name: "Tin Can", can: true, x: 34.86, y: 2.7, h: 0.76 },
+  { id: "kitchenTinB", name: "Tin Can", can: true, x: 35.28, y: 2.63, h: 0.76 },
+  { id: "vacantSpare", name: "Batteries", x: 23.23, y: 11.05, h: 0.79 },
+);

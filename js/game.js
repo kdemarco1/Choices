@@ -893,6 +893,7 @@ function resetRun() {
   state.hunterNoise = null;
   state.distract = null;
   state.serviceBell = null;
+  state.upstairsTv = null;
   entityGroup.scale.set(1, 1, 1);
   entityGroup.visible = false;
   clearScares();
@@ -1648,6 +1649,7 @@ function floorHeight(x, z) {
   return (s.rise * Math.min(STAIR_STEPS, Math.floor(t * STAIR_STEPS) + 1)) / STAIR_STEPS;
 }
 let doorPivots = {}; // id -> hinge group, set in buildWorld(); drives the swing animation
+let upstairsTvScreen = null;
 let elevPanels = [];
 let elevLight = null;
 let elevLightMat = null;
@@ -2515,6 +2517,7 @@ function disposeWorld() {
 function buildWorld() {
   clearFurnitureViews();
   disposeWorld();
+  upstairsTvScreen = null;
   doorPivots = {};
   entityBlock = [];
   elevPanels = [];
@@ -5207,6 +5210,17 @@ function addFloor2() {
     flickerLights.push({ light: l, base: 0.35, phase: 2 + i * 3.1 });
   });
   F2_ROOMS.forEach(buildF2Room);
+  const { c, r } = UPSTAIRS_PASSAGE;
+  floorPatch("plankDark", c, r, 1, 1, 1, 0.004);
+  addBox(1, 0.72, 1, c + 0.5, WALL_HEIGHT - 0.36, r + 0.5, 0x3c3428);
+  const sign = new THREE.MeshStandardMaterial({ map: makeSignTexture("PASSAGE", "#242b24", "#c7b485"), roughness: 0.9 });
+  for (const side of [-1, 1]) {
+    const x = c + 0.5 + side * 0.51;
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.7, 0.17), sign);
+    plate.position.set(x, WALL_HEIGHT - 0.5, r + 0.5);
+    plate.rotation.y = side * P / 2;
+    worldGroup.add(plate);
+  }
 }
 function buildF2Room(r) {
   const N = r.side === "N";
@@ -5222,8 +5236,8 @@ function buildF2Room(r) {
   // skirting along the far and side walls
   const trim = { f2a: 0xcfc4a0, f2b: 0xd8c6cc, f2c: 0x2a1c14, f2d: 0x1c1010, hall: 0x4a4038 }[r.wall] || 0x4a4038;
   b(r.w / 2, 0.04, r.w - 0.06, 0.03, 0.12, 0.06, trim);
-  b(0.04, 1.5, 0.03, 2.9, 0.12, 0.06, trim);
-  b(r.w - 0.04, 1.5, 0.03, 2.9, 0.12, 0.06, trim);
+  b(0.04, r.id === "f2s2" ? 2 : 1.5, 0.03, r.id === "f2s2" ? 1.9 : 2.9, 0.12, 0.06, trim);
+  b(r.w - 0.04, r.id === "f2s1" ? 2 : 1.5, 0.03, r.id === "f2s1" ? 1.9 : 2.9, 0.12, 0.06, trim);
   const L = r.layout;
   if (L === "lobby") {
     b(2.8, 0.4, 1.2, 0.4, 0.45, 0.22, 0x3a2a1c, true); // bench
@@ -5272,8 +5286,10 @@ function buildF2Room(r) {
     addBox(0.04, 0.3, 0.45, 43.04, 1.35, Z(1.4), 0x2a2218); // key board
     addBox(0.02, 0.1, 0.05, 43.08, 1.35, Z(1.4), 0x8a7a40);
   } else if (L === "vacant") {
-    b(3.4, 1.4, 0.9, 1.9, 0.18, 0.1, 0x8a8478, true); // bare mattress
-    b(3.4, 1.4, 0.92, 1.1, 0.012, 0.19, 0x2a0a0a); // stain
+    b(2.05, 1.15, 0.85, 1.65, 0.18, 0.1, 0x8a8478, true); // mattress shifted away from the passage
+    b(2.05, 0.92, 0.7, 0.6, 0.012, 0.19, 0x2a0a0a);
+    b(0.23, 0.95, 0.35, 0.68, 0.06, 0.76, 0x504134); // shelf with a spare battery
+    b(0.09, 0.95, 0.08, 0.43, 0.28, 0.64, 0x32291e);
     b(1.0, 1.2, 0.5, 0.5, 0.05, 0.45, 0x3a2a1c, true); // a chair facing the corner
     b(1.0, 1.0, 0.5, 0.05, 0.5, 0.7, 0x3a2a1c);
     b(1.0, 1.2, 0.06, 0.06, 0.4, 0.2, 0x3a2a1c);
@@ -5285,8 +5301,9 @@ function buildF2Room(r) {
     scr.position.set(X(2.0), 0.77, Z(0.35) + (N ? 0.23 : -0.23));
     scr.rotation.y = rot;
     worldGroup.add(scr);
-    b(2.0, 2.2, 0.8, 0.8, 0.8, 0.4, 0x4a3a30, true); // armchair facing it
-    b(2.0, 2.55, 0.8, 0.2, 0.5, 0.9, 0x4a3a30);
+    upstairsTvScreen = scr.material;
+    b(2.8, 2.58, 0.7, 0.7, 0.8, 0.4, 0x4a3a30, true); // chair leaves the route to the TV clear
+    b(2.8, 2.81, 0.7, 0.15, 0.5, 0.9, 0x4a3a30);
     b(3.3, 1.1, 0.4, 0.4, 0.5, 0.25, 0x3a2a1c, true); // side table + remote
     b(3.3, 1.1, 0.06, 0.16, 0.03, 0.52, 0x1a1a1a);
     b(1.8, 1.4, 2.2, 1.6, 0.012, 0.01, 0x4a2a2a);
@@ -5410,7 +5427,7 @@ function addLobbyExtras() {
   // (the radio and its side table were removed)
 }
 
-function playStatic() {
+function playStatic(x, z) {
   if (!audioReady()) return;
   const t = audioCtx.currentTime;
   const n = audioCtx.createBufferSource();
@@ -5428,7 +5445,7 @@ function playStatic() {
   g.gain.linearRampToValueAtTime(0.22, t + 0.1);
   g.gain.setValueAtTime(0.22, t + 1.4);
   g.gain.exponentialRampToValueAtTime(0.0001, t + 2.0);
-  n.connect(bp).connect(g).connect(audioCtx.destination);
+  n.connect(bp).connect(g).connect(Number.isFinite(x) ? spatialNode(x, z, 1.4) : audioCtx.destination);
   n.start(t);
   n.stop(t + 2.1);
 }
@@ -6786,6 +6803,7 @@ function nearestInteractable() {
     if (h.hide && h.disabled) return;
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.serviceBell && !hasLineOfSight(px, py, h.x, h.y)) return;
+    if (h.upstairsTv && (!inUpstairsTvRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
@@ -6804,8 +6822,8 @@ function nearestInteractable() {
       }
       if (h.lever !== undefined) label = (state.flags.leverSeq || []).includes(h.lever) ? "" : (state.flags.leverFit || []).includes(h.lever) ? h.label : (spareHandles() > 0 ? "Fit Handle" : "Bare Lever");
       if (h.hide) label = h.label || "Hide";
-      if (h.serviceBell) {
-        const status = serviceBellStatus();
+      if (h.serviceBell || h.upstairsTv) {
+        const status = h.serviceBell ? serviceBellStatus() : upstairsTvStatus();
         if (status) {
           if (d < searchedDist) { searchedDist = d; searchedTarget = { type: "hotspot", id: h.id, label: status, status: true }; }
           return;
@@ -7124,6 +7142,7 @@ function handleInteract(pre) {
   } else if (target.type === "hotspot") {
     const h = HOTSPOTS.find((x) => x.id === target.id);
     if (h.serviceBell) { armServiceBell(); return; }
+    if (h.upstairsTv) { armUpstairsTv(h); return; }
     if (h.lever !== undefined) {
       pullLever(h);
       return;
@@ -8357,7 +8376,8 @@ function resetHunterPerception(e) {
 function hunterCanSee(e, x, z) {
   if (levelOf(e.x) !== levelOf(x)) return false;
   const dx = x - e.x, dz = z - e.z, distance = Math.hypot(dx, dz);
-  if (distance >= ENTITY_SIGHT || !hasLineOfSight(e.x, e.z, x, z)) return false;
+  const sightRange = levelOf(x) === 1 && state.crouch && !(e.chase > 0) ? 4.25 : ENTITY_SIGHT;
+  if (distance >= sightRange || !hasLineOfSight(e.x, e.z, x, z)) return false;
   if (distance < 1.5) return true; // close awareness still needs clear sight
   const facing = Number.isFinite(e.facing) ? e.facing : 0;
   return (Math.sin(facing) * dx + Math.cos(facing) * dz) / distance > HUNTER_SIGHT_COS;
@@ -8393,6 +8413,41 @@ function updateServiceBell(dt) {
 function activeServiceBell() {
   const bell = state.serviceBell;
   return bell && bell.elapsed >= SERVICE_BELL.delay && bell.elapsed < SERVICE_BELL.delay + 5 ? bell : null;
+}
+function inUpstairsTvRoom(x, z) {
+  return x >= 28 && x < 32 && z >= 9 && z < 12;
+}
+function upstairsTvStatus() {
+  const tv = state.upstairsTv;
+  if (!tv) return "";
+  if (tv.elapsed < UPSTAIRS_TV.delay) return "TV set. Leave before it turns on.";
+  return activeUpstairsTv() ? "TV playing static" : "TV resetting";
+}
+function armUpstairsTv(hotspot) {
+  const p = yawObject.position;
+  if (state.upstairsTv || !inUpstairsTvRoom(p.x, p.z) || Math.hypot(p.x - hotspot.x, p.z - hotspot.y) >= 1.4
+    || !hasLineOfSight(p.x, p.z, hotspot.x, hotspot.y)) return;
+  state.upstairsTv = { elapsed: 0 };
+  playClick();
+}
+function activeUpstairsTv() {
+  const tv = state.upstairsTv;
+  return tv && tv.elapsed >= UPSTAIRS_TV.delay && tv.elapsed < UPSTAIRS_TV.delay + UPSTAIRS_TV.duration ? tv : null;
+}
+function updateUpstairsTv(dt) {
+  const tv = state.upstairsTv;
+  if (!tv || state.phase !== "explore" || state.transition || levelOf(yawObject.position.x) !== 1) return;
+  const previous = tv.elapsed;
+  tv.elapsed += dt;
+  for (const time of [UPSTAIRS_TV.delay, UPSTAIRS_TV.delay + 1.9]) {
+    if (previous < time && tv.elapsed >= time) playStatic(UPSTAIRS_TV.soundX, UPSTAIRS_TV.soundZ);
+  }
+  if (upstairsTvScreen) {
+    const playing = activeUpstairsTv();
+    upstairsTvScreen.emissive.setHex(playing ? 0x819d8b : 0x050805);
+    upstairsTvScreen.emissiveIntensity = playing ? 0.65 + Math.sin(tv.elapsed * 34) * 0.25 : 1;
+  }
+  if (tv.elapsed >= UPSTAIRS_TV.recovery) state.upstairsTv = null;
 }
 function emitHunterNoise(x, z, range, kind) {
   state.hunterNoise = { x, z, range, kind, t: 1 };
@@ -8445,7 +8500,7 @@ function updateHunterPerception(e, dt, inBeam, breaking) {
     rememberHunterGoal(e, p.x, p.z, "seen"); e.chase = 3;
     return a;
   }
-  if (!hiding && sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && hunterHears(e, p.x, p.z, 10)) {
+  if (!hiding && !state.crouch && sprintK > 0.5 && Math.hypot(moveVX, moveVZ) > 0.4 && hunterHears(e, p.x, p.z, 10)) {
     rememberHunterGoal(e, p.x, p.z, "sprint"); e.chase = 0;
     return a;
   }
@@ -8467,6 +8522,14 @@ function updateHunterPerception(e, dt, inBeam, breaking) {
   if (bell && a.heardBell !== bell && hunterHears(e, SERVICE_BELL.soundX, SERVICE_BELL.soundZ, SERVICE_BELL.range)) {
     a.heardBell = bell;
     rememberHunterGoal(e, SERVICE_BELL.soundX, SERVICE_BELL.soundZ, "bell"); e.chase = 0;
+    return a;
+  }
+  const tv = levelOf(e.x) === 1 && activeUpstairsTv();
+  if (tv && a.heardTv !== tv && hunterHears(e, UPSTAIRS_TV.soundX, UPSTAIRS_TV.soundZ, UPSTAIRS_TV.range)
+    && entityPath(e.x, e.z, UPSTAIRS_TV.approachX, UPSTAIRS_TV.approachZ)) {
+    a.heardTv = tv;
+    rememberHunterGoal(e, UPSTAIRS_TV.approachX, UPSTAIRS_TV.approachZ, "tv");
+    e.chase = 0;
     return a;
   }
   if (a.goal && !["patrol", "search"].includes(a.goal.kind) && a.memory <= 0) forgetHunterGoal(e);
@@ -10397,6 +10460,7 @@ function gameLoop() {
   checkJohnRoom();
   updateStory(dt);
   updateServiceBell(dt);
+  updateUpstairsTv(dt);
   updateEntity(dt);
   updateOptionalSupplies(dt);
   updateHusks(dt);
