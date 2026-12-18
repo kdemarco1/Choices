@@ -239,7 +239,11 @@ function initAudio() {
   if (audioCtx) return;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return;
-  audioCtx = new AC();
+  try {
+    audioCtx = new AC();
+  } catch (e) {
+    return; // audio is optional even if the browser refuses to open an audio device
+  }
   try {
     // one master gain in front of everything, so the volume slider covers every sound
     masterGain = audioCtx.createGain();
@@ -991,14 +995,17 @@ function clearRunSave() {
 
 function renderTitleMenu() {
   const canContinue = runAtTitle || Boolean(savedRun);
-  const start = document.getElementById("title-start-button");
   const details = document.getElementById("title-save-info");
-  document.getElementById("title-continue-button").classList.toggle("hidden", !canContinue);
-  start.classList.toggle("primary-button", !canContinue);
-  start.classList.toggle("secondary-button", canContinue);
-  details.classList.toggle("hidden", !canContinue);
+  if (!titleContinueButton) {
+    titleStartButton.textContent = canContinue ? "Continue" : "Start";
+    return;
+  }
+  titleContinueButton.classList.toggle("hidden", !canContinue);
+  titleStartButton.classList.toggle("primary-button", !canContinue);
+  titleStartButton.classList.toggle("secondary-button", canContinue);
+  details?.classList.toggle("hidden", !canContinue);
   const at = runAtTitle ? yawObject.position : savedRun?.position;
-  if (at) details.textContent = runLocation(at.x, at.z) + (saveOnDevice ? " · Saved on this device" : " · This tab");
+  if (at && details) details.textContent = runLocation(at.x, at.z) + (saveOnDevice ? " · Saved on this device" : " · This tab");
 }
 
 function restoreCreature(record, mesh) {
@@ -1136,8 +1143,8 @@ function resetRun() {
 
 function startNewRun() {
   initAudio();
-  clearRunSave();
   resetRun();
+  clearRunSave();
   openingSeen = false;
   state.phase = "story";
   showScreen("Story-screen");
@@ -1146,15 +1153,24 @@ function startNewRun() {
 }
 
 const newGameDialog = document.getElementById("new-game-dialog");
-document.getElementById("title-continue-button").addEventListener("click", continueRun);
-document.getElementById("title-start-button").addEventListener("click", () => {
-  if (runAtTitle || savedRun) {
+const titleContinueButton = document.getElementById("title-continue-button");
+const titleStartButton = document.getElementById("title-start-button");
+titleContinueButton?.addEventListener("click", continueRun);
+titleStartButton.addEventListener("click", () => {
+  if (state.phase !== "title") return;
+  if (!runAtTitle && !savedRun) {
+    startNewRun();
+  } else if (!titleContinueButton) {
+    continueRun();
+  } else if (typeof newGameDialog?.showModal === "function") {
     newGameDialog.returnValue = "";
     newGameDialog.showModal();
-  } else startNewRun();
+  } else if (window.confirm("Start over and replace your saved run?")) {
+    startNewRun();
+  }
 });
-newGameDialog.addEventListener("close", () => {
-  if (newGameDialog.returnValue === "start") startNewRun();
+newGameDialog?.addEventListener("close", () => {
+  if (state.phase === "title" && newGameDialog.returnValue === "start") startNewRun();
 });
 
 document.getElementById("title-settings-button").addEventListener("click", () => {
@@ -1186,9 +1202,12 @@ function openPauseMenu() {
   clearMenuMovement();
   saveRun();
   const p = yawObject.position;
-  document.getElementById("pause-location").textContent = runLocation(p.x, p.z);
-  document.getElementById("pause-goal").textContent = currentGoal();
-  document.getElementById("pause-save-status").textContent = saveOnDevice
+  const locationLabel = document.getElementById("pause-location");
+  const goal = document.getElementById("pause-goal");
+  const saveStatus = document.getElementById("pause-save-status");
+  if (locationLabel) locationLabel.textContent = runLocation(p.x, p.z);
+  if (goal) goal.textContent = currentGoal();
+  if (saveStatus) saveStatus.textContent = saveOnDevice
     ? (state.transition ? "Last autosave kept during travel" : "Progress saved on this device")
     : "Progress available in this tab";
   syncMenuState();
@@ -1352,7 +1371,9 @@ function pollGamepad(dt) {
   } else {
     padMoveX = padMoveY = 0;
     padSprint = padCrouch = false;
-    if (ph === "title" && press[0] && !newGameDialog.open) click(savedRun || runAtTitle ? "title-continue-button" : "title-start-button");
+    if (ph === "title" && press[0] && !newGameDialog?.open) {
+      (titleContinueButton && (savedRun || runAtTitle) ? titleContinueButton : titleStartButton).click();
+    }
     else if (ph === "story" && press[0]) document.getElementById("Story-screen").click();
     else if (ph === "paused" && (press[0] || press[9])) closePauseMenu();
     else if (ph === "settings" && press[1]) click("settings-back-button");
@@ -1456,17 +1477,18 @@ document.getElementById("toggle-shake").addEventListener("click", () => {
 
 // ---- story screen -------------------------------------------------
 
-document.getElementById("Story-screen").addEventListener("click", () => {
+const storyPrompt = document.getElementById("story-prompt");
+document.getElementById("Story-screen").addEventListener("click", (event) => {
   if (state.phase !== "story") return;
 
   const textEl = document.getElementById("story-text");
-  const promptEl = document.getElementById("story-prompt");
-  if (textEl.textContent.length < storyString.length) {
+  if (!(storyPrompt.tagName === "BUTTON" && event.target === storyPrompt) && textEl.textContent.length < storyString.length) {
     clearInterval(typeInterval);
     textEl.textContent = storyString;
-    promptEl.classList.remove("hidden");
+    storyPrompt.classList.remove("hidden");
     return;
   }
+  clearInterval(typeInterval);
   enterExplore();
 });
 
@@ -1481,10 +1503,12 @@ function enterExplore(at) {
   yawObject.position.y = EYE_HEIGHT + floorHeight(yawObject.position.x, yawObject.position.z);
   clock.start();
   renderer.setAnimationLoop(gameLoop);
-  renderer.domElement.requestPointerLock();
   if (!at) {
     runOpening();
     saveRun();
+  }
+  if (typeof renderer.domElement.requestPointerLock === "function") {
+    renderer.domElement.requestPointerLock()?.catch(() => onPointerLockChange());
   }
 }
 
@@ -1495,9 +1519,10 @@ let typeInterval;
 
 function typeStory() {
   const textEl = document.getElementById("story-text");
-  const promptEl = document.getElementById("story-prompt");
   textEl.textContent = "";
-  promptEl.classList.add("hidden");
+  const explicitButton = storyPrompt.tagName === "BUTTON";
+  storyPrompt.classList.toggle("hidden", !explicitButton);
+  if (explicitButton) storyPrompt.focus();
   let i = 0;
   clearInterval(typeInterval);
   typeInterval = setInterval(() => {
@@ -1505,7 +1530,7 @@ function typeStory() {
     i++;
     if (i >= storyString.length) {
       clearInterval(typeInterval);
-      setTimeout(() => promptEl.classList.remove("hidden"), 1000);
+      if (!explicitButton) setTimeout(() => storyPrompt.classList.remove("hidden"), 1000);
     }
   }, 45);
 }
@@ -1513,7 +1538,17 @@ function typeStory() {
 // ---- Three.js scene setup -----------------------------------------------------
 
 const canvas = document.getElementById("viewport");
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+} catch (error) {
+  const status = document.getElementById("title-load-status");
+  if (status && typeof THREE !== "undefined") {
+    status.textContent = "3D graphics could not start. Check that WebGL is available in this browser.";
+    status.classList.remove("hidden");
+  }
+  throw error;
+}
 renderer.localClippingEnabled = true;
 // filmic look: gentle tone curve, soft shadows from the flashlight
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -10897,3 +10932,5 @@ function renderGameFrame(dt) {
 
 loadRunSave();
 showScreen("screen-title");
+const titleLoadStatus = document.getElementById("title-load-status");
+if (titleLoadStatus) titleLoadStatus.dataset.ready = "true";
