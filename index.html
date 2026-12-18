@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+              <!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -93,4 +93,108 @@
 
         <div id="battery-hud" class="battery-hud hidden">
           <div class="battery-icon">
-            <div class="battery-body">
+            <div class="battery-body"><div id="battery-fill" class="battery-fill"></div>
+            </div>
+            <div class="battery-nub"></div>
+          </div>
+          <span id="battery-pct" class="battery-pct">100%</span>
+        </div>
+        <div id="pickup-popup" class="pickup-popup"></div>
+        <div id="tutorial-banner" class="tutorial-banner hidden">Press <b>TAB</b> to open your inventory</div>
+        <div id="interact-prompt" class="interact-prompt hidden"></div>
+        <div id="fear-vignette" class="fear-vignette"></div>
+        <div id="pointer-lock-hint" class="pointer-lock-hint hidden">Click to look around</div>
+
+        <div id="caption" class="caption"></div>
+
+        <div id="dialogue-overlay" class="overlay hidden">
+          <div class="dialogue-box">
+            <div id="dialogue-speaker" class="speaker"></div>
+            <div id="dialogue-text" class="dialogue-text"></div>
+            <div id="dialogue-choices" class="choice-list"></div>
+            <button id="dialogue-exit" class="exit-button">Step back (Esc)</button>
+          </div>
+        </div>
+
+        <div id="pause-overlay" class="overlay menu-backdrop hidden">
+          <div class="menu-panel pause-menu" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+            <header class="menu-header"><h1 id="pause-title">Paused</h1><kbd>Esc</kbd></header>
+            <div class="menu-content pause-actions">
+              <button id="pause-resume-button" class="primary-button">Resume Game</button>
+              <button id="pause-settings-button" class="secondary-button">Settings</button>
+              <button id="pause-leave-button" class="secondary-button">Return to Title</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="inventory-overlay" class="overlay menu-backdrop hidden">
+          <div class="menu-panel inventory-panel" role="dialog" aria-modal="true" aria-labelledby="inventory-title">
+            <header class="menu-header"><h1 id="inventory-title" tabindex="-1">Inventory</h1><span class="menu-status">Game paused</span></header>
+            <div class="menu-content">
+              <section class="inventory-goal" aria-labelledby="inventory-goal-title">
+                <h2 id="inventory-goal-title">Current objective</h2>
+                <p id="inventory-goal"></p>
+              </section>
+              <div id="inventory-list" class="inventory-grid">
+                <div>
+                  <section class="inventory-section"><h2>Equipment</h2><div id="inventory-equipment"></div></section>
+                  <section class="inventory-section"><h2>Supplies</h2><div id="inventory-supplies"></div></section>
+                </div>
+                <div>
+                  <section class="inventory-section"><h2>Keys &amp; keepsakes</h2><div id="inventory-keys"></div></section>
+                  <section class="inventory-section"><h2>Notes &amp; recordings</h2><div id="inventory-notes"></div></section>
+                  <details id="inventory-clues" class="menu-details hidden">
+                    <summary>Clues found</summary>
+                    <ul id="inventory-known"></ul>
+                  </details>
+                </div>
+              </div>
+            </div>
+            <footer class="menu-footer">
+              <p id="inventory-hint" class="menu-help"></p>
+              <button id="inventory-close-button" class="secondary-button">Close Inventory</button>
+            </footer>
+          </div>
+        </div>
+
+        <div id="paper-overlay" class="overlay overlay-center hidden">
+          <div style="text-align:center;background:none;border:none;box-shadow:none;padding:0">
+            <canvas id="paper-canvas" width="512" height="640" style="height:min(72vh,640px);width:auto;max-width:90vw;box-shadow:0 6px 24px #000a;"></canvas>
+            <div><button id="paper-close" class="secondary-button" style="margin-top:14px">Close (E)</button></div>
+          </div>
+        </div>
+
+        <div id="reader-overlay" class="overlay overlay-center hidden">
+          <div class="dialogue-box pause-box">
+            <h1 id="reader-title"></h1>
+            <div id="reader-body" style="white-space: pre-line; text-align: left; line-height: 1.7; margin-bottom: 16px;"></div>
+            <button id="reader-close" class="secondary-button">Close (E)</button>
+          </div>
+        </div>
+
+        <div id="transition-fade" class="transition-fade hidden"></div>
+
+        <div id="ending-overlay" class="overlay overlay-center hidden" style="background:#000;z-index:200;flex-direction:column">
+          <div id="ending-lines" class="ending-lines"></div>
+          <h1 id="ending-title" class="hidden">THE END</h1>
+          <p id="ending-stats" class="ending-stats"></p>
+          <button id="ending-return" class="primary-button hidden">Return to Title</button>
+        </div>
+
+        <div id="caught-overlay" class="overlay overlay-center hidden">
+          <div class="dialogue-box pause-box">
+            <h1>It found you.</h1>
+            <button id="caught-retry-button" class="primary-button">Try Again</button>
+            <button id="caught-leave-button" class="secondary-button">Leave Game</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+  <script src="js/data.js"></script>
+  <script src="js/game.js"></script>
+</body>
+</html>
