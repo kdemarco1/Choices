@@ -1100,6 +1100,8 @@ function resetRun() {
   state.inventory = {};
   state.cans = 0; thrown.forEach((t) => scene.remove(t.m)); thrown = [];
   state.held = null;
+  posedItem = null;
+  heldStride = heldBobTime = 0;
   state.batteries = 0;
   state.flashlightOn = false;
   state.batteryLevel = 100;
@@ -1817,7 +1819,7 @@ heldAxe.rotation.set(0.5, 1.2, 0.9);
 heldAxe.scale.setScalar(0.7);
 heldAxe.visible = false;
 camera.add(heldAxe);
-let heldBobTime = 0;
+let heldBobTime = 0, heldStride = 0, heldRaise = 1, posedItem = null;
 
 // The night sky: scattered stars and a pale moon (never fogged).
 (function buildSky() {
@@ -1849,6 +1851,7 @@ let heldBobTime = 0;
 const AXE_REST = { p: [0.22, -0.2, -0.45], r: [0.5, 1.2, 0.9] };
 const AXE_WIND = { p: [0.3, 0.12, -0.32], r: [0.2, 1.1, 2.3] };
 const AXE_HIT = { p: [-0.05, -0.34, -0.7], r: [1.0, 1.35, -0.55] };
+const AXE_FOLLOW = { p: [-0.12, -0.38, -0.63], r: [1.16, 1.44, -0.72] };
 const SWING_TIME = { wind: 0.22, hit: 0.14, back: 0.3 };
 function swingAxe() {
   if (state.hiding) return;
@@ -1884,7 +1887,12 @@ function updateSwing(dt) {
       swingImpact();
     }
     const k = Math.min(1, (s.t - wind - hit) / back);
-    pose = mixPose(AXE_HIT, AXE_REST, k * k * (3 - 2 * k));
+    if (k < 0.24) {
+      pose = mixPose(AXE_HIT, AXE_FOLLOW, Math.sin(k / 0.24 * Math.PI / 2));
+    } else {
+      const recover = (k - 0.24) / 0.76;
+      pose = mixPose(AXE_FOLLOW, AXE_REST, recover * recover * (3 - 2 * recover));
+    }
   }
   heldAxe.position.set(...pose.p);
   heldAxe.rotation.set(...pose.r);
@@ -1916,26 +1924,47 @@ function swingImpact() {
   }
 }
 
-var heldLift = 0; // in a locker the held item rises into the gap you can see through
 function updateHeldFlashlight(dt) {
-  if (state.hiding) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
-  heldLift += ((state.hiding ? 1 : 0) - heldLift) * Math.min(1, dt * 8);
-  if (state.reach) { heldAxe.visible = false; heldFlashlight.visible = false; return; }
+  if (state.hiding || state.reach) {
+    heldAxe.visible = heldFlashlight.visible = false;
+    posedItem = null;
+    return;
+  }
   heldAxe.visible = state.held === "axe" && !!state.inventory.axe;
-  if (heldAxe.visible) {
-    if (state.swing) updateSwing(dt);
-    else {
-      heldBobTime += dt * 2;
-      heldAxe.position.y = -0.2 + 0.09 * heldLift + Math.sin(heldBobTime) * 0.004;
-    }
-  } else state.swing = null;
   heldFlashlight.visible = state.held === "flashlight" && !!state.inventory.flashlight;
-  if (!heldFlashlight.visible) return;
-  const moving = keys.has("w") || keys.has("a") || keys.has("s") || keys.has("d");
-  heldBobTime += dt * (moving ? 9 : 1.6);
-  const amp = moving ? 0.008 : 0.002;
-  heldFlashlight.position.y = -0.15 + 0.065 * heldLift + Math.sin(heldBobTime) * amp;
-  heldFlashlight.position.x = 0.17 + Math.cos(heldBobTime * 0.5) * amp;
+  if (!heldAxe.visible) state.swing = null;
+  const item = heldAxe.visible ? heldAxe : heldFlashlight.visible ? heldFlashlight : null;
+  if (posedItem !== item) {
+    posedItem = item;
+    heldRaise = 0;
+  }
+  if (!item) return;
+
+  // The same stride clock drives the camera, footsteps and hands, including with a controller.
+  heldRaise = Math.min(1, heldRaise + dt / 0.22);
+  heldBobTime += dt * 1.6;
+  const pace = Math.min(1.5, Math.hypot(moveVX, moveVZ) / MOVE_SPEED);
+  heldStride += (pace - heldStride) * (1 - Math.exp(-dt * 12));
+  const motion = state.settings.shake === false ? 0.45 : 1;
+  const step = Math.sin(bobPhase - 0.32) * heldStride * motion;
+  const drop = Math.cos(bobPhase * 2 - 0.64) * heldStride * motion;
+  const breath = Math.sin(heldBobTime) * 0.002;
+  const raise = heldRaise * heldRaise * (3 - 2 * heldRaise);
+  const equipDrop = (1 - raise) * (state.settings.shake === false ? 0.055 : 0.13);
+
+  if (heldAxe.visible) {
+    if (state.swing) {
+      updateSwing(dt);
+    } else {
+      heldAxe.position.set(AXE_REST.p[0] + step * 0.009, AXE_REST.p[1] + drop * 0.012 + breath - equipDrop, AXE_REST.p[2] + drop * 0.007);
+      heldAxe.rotation.set(AXE_REST.r[0] + drop * 0.045 + equipDrop, AXE_REST.r[1] - swayX * 0.26 * motion, AXE_REST.r[2] + step * 0.04);
+    }
+    return;
+  }
+
+  heldFlashlight.position.set(0.17 + step * 0.009, -0.15 + drop * 0.009 + breath - equipDrop, -0.34 + drop * 0.006);
+  heldFlashlight.rotation.set(0.04 + swayY * 0.33 * motion + drop * 0.018 - equipDrop,
+    0.12 - swayX * 0.4 * motion, step * 0.032);
   const k = Math.max(0, Math.min(1, flashlightCurrentIntensity / FLASHLIGHT_MAX_INTENSITY));
   heldLensMat.color.setRGB(0.16 + 0.84 * k, 0.2 + 0.77 * k, 0.21 + 0.55 * k);
 }
@@ -8324,7 +8353,7 @@ function makeCreature(s) {
       claw.rotation.x = Math.PI;
       tip.add(claw);
     }
-    limbs.push({ shoulder, elbow, side });
+    limbs.push({ shoulder, elbow, hand, side, front: z > 0 });
   });
   // two heads on stalks, mouths stretched in a scream
   const heads = [];
@@ -8356,57 +8385,98 @@ function makeCreature(s) {
     lips.position.set(0, -0.04 * K, 0.085 * K);
     jaw.add(lips);
     ell(0.07 * K, 0.04 * K, 0.06 * K, skin, 0, -0.12 * K, 0.025 * K, jaw, 12);
-    heads.push({ g, jaw, mouth, tilt, twitch: 0, target: 0 });
+    heads.push({ g, jaw, mouth, tilt, mouthHeight: mouth.scale.y });
   });
-  grp.userData = { body, limbs, heads, skin };
+  grp.userData = { body, limbs, heads, skin, size: s };
   return grp;
 }
-function animateCreature(c, t, speed, near, frozen) {
-  if (c && c.toon) return animateToon(c, t, speed, near, frozen);
+
+const creatureDown = new THREE.Vector3(0, -1, 0);
+const creatureWristAxis = new THREE.Vector3(1, 0, 0);
+const creatureStepOffsets = [0, 0.5, 0.54, 0.04];
+const creatureBodyInverse = new THREE.Matrix4();
+const creatureReach = new THREE.Vector3();
+const creatureBend = new THREE.Vector3();
+const creatureUpper = new THREE.Vector3();
+const creatureLower = new THREE.Vector3();
+const creatureJointInverse = new THREE.Quaternion();
+const creatureWristPose = new THREE.Quaternion();
+
+// Solve both limb segments toward a wrist target in the creature's root space.
+// Keeping the target outside the torso lets the elbows stay raised during a planted step.
+function poseCreatureLimb(limb, x, y, z, wristPitch) {
+  const { shoulder, elbow, hand, side } = limb;
+  const upperLength = -elbow.position.y;
+  const lowerLength = -hand.position.y;
+  creatureReach.set(x, y, z).applyMatrix4(creatureBodyInverse).sub(shoulder.position);
+  const distance = THREE.MathUtils.clamp(creatureReach.length(), lowerLength - upperLength + 0.001, upperLength + lowerLength - 0.001);
+  creatureReach.normalize();
+  creatureBend.set(side, 0.55, 0);
+  creatureBend.addScaledVector(creatureReach, -creatureBend.dot(creatureReach)).normalize();
+  const along = (distance * distance + upperLength * upperLength - lowerLength * lowerLength) / (2 * distance);
+  const lift = Math.sqrt(Math.max(0, upperLength * upperLength - along * along));
+  creatureUpper.copy(creatureReach).multiplyScalar(along).addScaledVector(creatureBend, lift);
+  creatureLower.copy(creatureReach).multiplyScalar(distance).sub(creatureUpper);
+  shoulder.quaternion.setFromUnitVectors(creatureDown, creatureUpper.normalize());
+  creatureJointInverse.copy(shoulder.quaternion).invert();
+  elbow.quaternion.setFromUnitVectors(creatureDown, creatureLower.normalize()).premultiply(creatureJointInverse);
+  creatureWristPose.setFromAxisAngle(creatureWristAxis, wristPitch);
+  hand.quaternion.copy(elbow.quaternion).invert().multiply(creatureJointInverse).multiply(creatureWristPose);
+}
+
+function animateCreature(c, t, speed, near, frozen, windup = 0, scanning = false) {
+  if (c && c.toon) return animateToon(c, t, Math.abs(speed), near, frozen);
   if (!c || !c.limbs) return;
   const dt = c.lastT === undefined ? 0 : Math.max(0, Math.min(0.1, t - c.lastT));
   c.lastT = t;
-  // stop-motion gait: it hitches mid-stride, holds a beat, then lurches on
-  c.hitch = (c.hitch || 0) - dt;
-  c.lurch = Math.max(0, (c.lurch || 0) - dt);
-  if (c.hitch <= 0 && !frozen && speed > 0.5 && Math.random() < dt * 0.55) { c.hitch = 0.1 + Math.random() * 0.25; c.lurch = 0.3; }
-  const held = c.hitch > 0;
-  if (!held) c.gait = (c.gait || 0) + dt * (3 + speed * 2.2) * (c.lurch > 0 ? 2.4 : 1) * (1 + 0.35 * Math.max(0, Math.sin(t * 2.1)));
-  const gait = c.gait || 0;
-  const amp = frozen ? 0 : Math.min(0.75, 0.15 + speed * 0.16 + near * 0.12);
-  c.limbs.forEach((l, i) => {
-    const ph = (i === 0 || i === 3 ? 0 : Math.PI) + Math.sin(i * 2.3) * 0.5; // the legs never quite agree
-    const sw = Math.sin(gait + ph);
-    const limbAmp = amp * (0.8 + 0.4 * Math.sin(i * 1.7 + 1));
-    const jit = held ? Math.sin(t * 55 + i * 3) * 0.04 : 0; // a tremor while it holds still
-    l.shoulder.rotation.x = frozen ? (i < 2 ? -0.5 : 0.35) + Math.sin(t * 40 + i) * 0.03 : sw * limbAmp + jit;
-    l.elbow.rotation.z = -l.side * (1.95 + (frozen ? 0.2 : Math.pow(Math.max(0, sw), 2) * 0.55));
-  });
-  const moving = speed > 0.5 && !frozen;
+  const pace = Math.abs(speed);
+  const s = c.size;
+  const strideDistance = 1.7 * s;
+  c.gait = THREE.MathUtils.euclideanModulo((c.gait || 0) + speed * dt / strideDistance, 1);
+  const blend = 1 - Math.exp(-dt * 11);
+  c.stride = THREE.MathUtils.lerp(c.stride || 0, Math.min(1, pace / 0.65), blend);
+  c.guard = THREE.MathUtils.lerp(c.guard || 0, frozen ? 1 : 0, 1 - Math.exp(-dt * (frozen ? 23 : 9)));
+  c.windup = THREE.MathUtils.lerp(c.windup || 0, windup, blend);
+  c.scan = THREE.MathUtils.lerp(c.scan || 0, scanning ? 1 : 0, blend);
+  const guard = c.guard;
+  const rearUp = c.windup * (1 - guard);
+  const rush = Math.min(1, pace / 4) * (1 - guard);
   const breathe = Math.sin(t * 2.3);
-  c.body.position.y = frozen ? 0 : (moving ? Math.abs(Math.sin(gait)) * 0.035 : 0) - near * 0.05;
-  c.body.rotation.z = frozen ? Math.sin(t * 45) * 0.03 : Math.sin(gait) * 0.04;
-  c.body.rotation.x = frozen ? -0.28 + Math.sin(t * 38) * 0.02 : moving ? near * 0.16 : 0; // it arches away from the light, hunches towards you
-  c.body.scale.set(1 - breathe * 0.012, 1 + breathe * 0.02, 1);
-  c.scream = (c.scream || 0) - dt;
-  if (!frozen && near > 0.45 && c.scream < -1.2 && Math.random() < dt * 0.6) c.scream = 0.45;
+  const cycle = c.gait * Math.PI * 2;
+  c.body.position.set(0.025 * s * Math.sin(cycle) * c.stride,
+    s * (breathe * 0.009 + Math.cos(cycle * 2) * 0.024 * c.stride - 0.06 * rush + 0.13 * rearUp),
+    s * (-0.10 * guard - 0.05 * rearUp));
+  c.body.rotation.set(0.13 * rush - 0.27 * guard - 0.22 * rearUp,
+    0.03 * Math.sin(cycle) * c.stride, 0.06 * Math.sin(cycle) * c.stride + Math.sin(t * 22) * 0.017 * guard);
+  c.body.scale.set(1 - breathe * 0.008, 1 + breathe * 0.013, 1);
+  c.body.updateMatrix();
+  creatureBodyInverse.copy(c.body.matrix).invert();
+
+  // Diagonal limbs share a step. The wrist travels back at body speed during the plant,
+  // then takes a separate lifted arc to the next contact point.
+  const plant = 0.62;
+  c.limbs.forEach((limb, i) => {
+    const phase = (c.gait + creatureStepOffsets[i]) % 1;
+    const liftPhase = Math.max(0, (phase - plant) / (1 - plant));
+    const travel = phase < plant ? 0.5 - phase / plant : -0.5 + liftPhase * liftPhase * (3 - 2 * liftPhase);
+    const arc = Math.sin(liftPhase * Math.PI) * c.stride;
+    const raised = limb.front ? Math.max(guard, rearUp * 0.78) : 0;
+    const wristX = limb.side * s * THREE.MathUtils.lerp(0.78 + arc * 0.05, 0.46, raised);
+    const wristY = s * THREE.MathUtils.lerp(0.075 + arc * (0.19 + 0.08 * rush), 0.79 + Math.sin(t * 18 + i) * 0.03 * guard, raised);
+    const reachZ = (limb.front ? 0.55 : -0.55) * s + travel * strideDistance * plant * c.stride;
+    const wristZ = THREE.MathUtils.lerp(reachZ, 0.78 * s, raised);
+    poseCreatureLimb(limb, wristX, wristY, wristZ, THREE.MathUtils.lerp(-1.2 + arc * 0.24, -0.2, raised));
+  });
+
   c.heads.forEach((h, i) => {
-    h.snapT = (h.snapT || 0) - dt;
-    if (h.snapT <= 0) { // heads jerk to a new angle, then drift back to staring at you
-      h.snapT = 0.5 + Math.random() * 1.8;
-      const big = Math.random() < 0.35;
-      h.target = (Math.random() - 0.5) * (frozen ? 0.2 : big ? 1.0 : 0.4);
-      h.targetY = big && !frozen ? (Math.random() - 0.5) * 1.3 : 0;
-    }
-    h.twitch += (h.target - h.twitch) * 0.3;
-    h.twY = (h.twY || 0) + ((h.targetY || 0) - (h.twY || 0)) * (Math.abs(h.targetY || 0) > 0.3 ? 0.45 : 0.08);
-    h.g.rotation.z = h.tilt + h.twitch + Math.sin(t * 1.3 + i * 2) * 0.06;
-    h.g.rotation.y = frozen ? Math.sin(t * 50 + i) * 0.12 : h.twY;
-    h.g.rotation.x = 0.35 + near * 0.25 - (frozen ? 0.6 : 0);
-    const wide = c.scream > 0 ? 0.55 : 0;
-    const open = 0.35 + near * 0.5 + (frozen ? 0.5 : 0) + wide + Math.max(0, Math.sin(t * (30 + i * 7))) * (0.08 + near * 0.12);
+    const look = Math.sin(t * (1.75 + i * 0.32) + i * 2.1) * (0.09 + 0.48 * c.scan);
+    h.g.rotation.set(0.32 + near * 0.17 - guard * 0.42 - rearUp * 0.25,
+      look * (1 - guard) + Math.sin(t * 24 + i) * 0.055 * guard,
+      h.tilt + Math.sin(t * 1.3 + i * 2) * 0.08 - Math.sin(cycle) * c.stride * 0.08);
+    const open = 0.31 + near * 0.22 + rush * 0.2 + rearUp * 0.55 + guard * 0.23 +
+      Math.max(0, Math.sin(t * (4 + i))) * 0.10;
     h.jaw.rotation.x = open;
-    h.mouth.scale.y = 0.075 * (0.8 + open * 0.8);
+    h.mouth.scale.y = h.mouthHeight * (0.8 + open * 0.8);
   });
 }
 
@@ -8419,13 +8489,20 @@ Object.assign(entityParts, (function () {
 })());
 
 let entityAnimT = 0;
-let entityTwitch = 0;
-let entityTwitchTarget = 0;
 let entityTension = 0; // 0-1, drives the building music
 
-function animateEntity(dt, speed, near, frozen) {
+function animateEntity(dt, speed, near, frozen, windup, scanning) {
   entityAnimT += dt;
-  animateCreature(entityParts, entityAnimT, speed, near, !!frozen);
+  animateCreature(entityParts, entityAnimT, speed, near, !!frozen, windup, scanning);
+}
+
+function turnHunterModel(dt, facing) {
+  if (!entityGroup.visible) {
+    entityGroup.rotation.y = facing;
+    return;
+  }
+  const delta = facing - entityGroup.rotation.y;
+  entityGroup.rotation.y += Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 13));
 }
 
 function setFear(v) {
@@ -9039,9 +9116,13 @@ function updateEntity(dt) {
   }
 
   // active
+  const previousX = e.x, previousZ = e.z;
   if (!breaking && movePastHiding(e, dt, true)) {
-    entityGroup.visible = true; entityGroup.position.set(e.x, 0, e.z); entityGroup.rotation.y = e.facing || 0;
-    animateEntity(dt, 1.4, 0.2, false); setFear(state.hiding ? 0.15 : 0); entityTension = state.hiding ? 0.15 : 0;
+    turnHunterModel(dt, e.facing || 0);
+    entityGroup.visible = true; entityGroup.position.set(e.x, 0, e.z);
+    const pace = dt > 0 ? Math.hypot(e.x - previousX, e.z - previousZ) / dt : 0;
+    animateEntity(dt, pace, 0.2, false, 0, true);
+    setFear(state.hiding ? 0.15 : 0); entityTension = state.hiding ? 0.15 : 0;
     return;
   }
   if (isOutside()) {
@@ -9170,14 +9251,16 @@ function updateEntity(dt) {
     return;
   }
   const near = Math.max(0, Math.min(1, 1 - (nd - ENTITY_CATCH_DIST) / 6));
-  entityGroup.position.set(e.x + (inBeam ? (Math.random() - 0.5) * 0.03 : 0), 0, e.z + (inBeam ? (Math.random() - 0.5) * 0.03 : 0));
+  entityGroup.position.set(e.x, 0, e.z);
   if (inBeam || breaking || awareness.seesPlayer) e.facing = Math.atan2(p.x - e.x, p.z - e.z);
   else if (target && Math.hypot(faceX, faceZ) > 0.02) e.facing = Math.atan2(faceX, faceZ);
   else e.facing = (e.facing || 0) + dt * 0.65;
-  entityGroup.rotation.y = e.facing;
+  turnHunterModel(dt, e.facing);
   entityGroup.scale.set(1, 1, 1);
   entityGroup.visible = true;
-  animateEntity(dt, speed, near, inBeam);
+  const pace = dt > 0 ? Math.hypot(e.x - previousX, e.z - previousZ) / dt : 0;
+  const windup = !inBeam && e.running ? Math.max(0, e.react || 0) : 0;
+  animateEntity(dt, dir * pace, near, inBeam, windup, !awareness.seesPlayer);
   { // its own sounds: heavy steps by distance walked, and a wet rasp, both placed in the room
     const mv = Math.hypot(e.x - (e.sx === undefined ? e.x : e.sx), e.z - (e.sz === undefined ? e.z : e.sz));
     e.sx = e.x; e.sz = e.z;
