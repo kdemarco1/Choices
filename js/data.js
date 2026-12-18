@@ -272,8 +272,8 @@ const APT_SPOTS = [
 ];
 // What each spot holds: an item id, or null (empty, you only find that out by looking).
 const LOOT = {
-  apt2: { bed: "johnKey", under: "apt3Key" },
-  apt3: { desk: "a3Photo", drawer: "a3Box", under: ["apt1Key", "a3Batt"] },
+  apt2: { bed: "johnKey", under: null },
+  apt3: { desk: "a3Photo", drawer: "a3Box", under: "apt1Key" },
   john: { under: "jBatt" },
 };
 // Writing scrawled on John's walls (readable). rot: the way the writing faces (0 = south, PI/2 = east, PI = north)
@@ -485,3 +485,30 @@ DOORS.push({
   creak: 0.85, creakTone: 3400, creakGain: 0.75,
 });
 ITEMS.push({ id: "groundServiceTin", name: "Tin Can", can: true, x: 12.32, y: 10.46, h: 0.77 });
+
+// An isolated service room off the ground floor, reached during the blackout.
+const CAPTIVITY = {
+  start: { x: 2.25, y: 2.72, yaw: -0.85 },
+  exit: { x: 1.55, z: 3.72 },
+  returnTo: { x: 8.55, y: 10.35, yaw: 0 },
+};
+for (let row = 1; row < 4; row++) {
+  for (let col = 1; col < 4; col++) MAP[row][col] = 0;
+}
+
+const VICTIMS = [
+  { id: "apt2Victim", x: 7.12, y: 2.55, yaw: 0.18, coat: 0x646450, loot: ["apt3Key", "tenantStatement"], exposed: true },
+  { id: "apt3Victim", x: 10.76, y: 2.21, yaw: -0.45, coat: 0x4a5b63, loot: ["a3Batt", "maintenanceSlip"], exposed: true },
+  { id: "upstairsVictim", x: 24.56, y: 10.17, yaw: -0.83, coat: 0x605348, loot: ["vacantSpare", "elevatorRecord"], exposed: false },
+  { id: "storageVictim", x: 3.19, y: 1.60, yaw: 0, coat: 0x4d5850, loot: ["storageKey", "storageNote"], exposed: true },
+];
+// The key to Apartment 4 stays under the pillow. Optional rewards move onto the victims.
+ITEMS.find((item) => item.id === "vacantSpare").hidden = true;
+ITEMS.push({ id: "storageKey", name: "Storage Key", key: true, hidden: true });
+note("tenantStatement", "Tenant's Statement", "I heard a boot drag.\nThen three knocks.\nHe knew my name.\nI slid the spare key\ninto my coat pocket.\nIf you get out, tell\nsomeone we were here.", 0.6, 173);
+note("maintenanceSlip", "Maintenance Slip", "The last breaker trip\nwas done by hand.\nI saw the marks on\nthe switch cover.\nSomeone wants the\nhallway dark.", 0.45, 184);
+note("elevatorRecord", "Elevator Log", "The service lift ran\nafter the power cut.\nThe regular buttons\nwere dead. One key\nstill takes it to B.\nIts tag was signed out\nto Unit 4.", 0.3, 192);
+note("storageNote", "Storage Room Note", "He leaves after the\nthird knock.\nI kept the spare key\nin my inside pocket.\nDoor goes straight\nback to reception.", 0.8, 213);
+VICTIMS.forEach((victim) => HOTSPOTS.push({ ...victim, victim: true, label: "Search body" }));
+HOTSPOTS.push({ id: "storageExit", x: CAPTIVITY.exit.x, y: CAPTIVITY.exit.z, label: "Unlock Storage Door", storageExit: true });
+HOTSPOTS.push({ id: "finalGateLever", x: 53.6, y: 15.55, label: "Pull Security Gate Lever", finalGateLever: true });

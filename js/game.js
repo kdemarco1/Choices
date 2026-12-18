@@ -190,7 +190,7 @@ const BATTERY_LIFE_SECONDS = 140;
 const BATTERY_DRAIN_RATE = 100 / BATTERY_LIFE_SECONDS;
 
 function hasFlashlightOn() {
-  return !!(!state.hiding && state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
+  return !!(!state.hiding && state.flags.capturePhase !== "bound" && state.inventory.flashlight && state.held === "flashlight" && state.batteryLevel > 0 && state.flashlightOn);
 }
 
 // With the breaker on, the ground floor (lobby, hall, apartments, stairwell, staff room) is lit by ceiling fluorescents.
@@ -200,11 +200,13 @@ function inApt2(x, z) {
 function groundLit() {
   const p = yawObject.position;
   if (levelOf(p.x) !== 0) return false;
+  if (inStorageRoom(p.x, p.z)) return true;
   if (inApt2(p.x, p.z)) return !!state.flags.powerOn; // room lighting follows main power
   return !state.flags.lobbyDead && p.x < 11 && p.z >= 10 && p.z < DOOR_ROW; // the lobby (until its lights die); everything else is dark
 }
 
 function currentLightRange() {
+  if (state.flags.finale && yawObject.position.x >= 49 && yawObject.position.z >= 14) return 14;
   if (levelOf(yawObject.position.x) === 2 && yawObject.position.z < 13 && !hasFlashlightOn()) return 5.2;
   if (hasFlashlightOn() || groundLit()) return LIT_RANGE;
   if (inApt2(yawObject.position.x, yawObject.position.z)) return 4.6; // moonlight through the window
@@ -492,6 +494,29 @@ function playCreatureStep(x, z) {
     g.gain.setValueAtTime(0.0001, t + off); g.gain.linearRampToValueAtTime(peak, t + off + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + off + dur);
     n.connect(bp).connect(g).connect(out); n.start(t + off); n.stop(t + off + dur + 0.05);
   });
+}
+function playHumanStep(x, z, volume = 1) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, out = spatialNode(x, z, volume);
+  const heel = audioCtx.createOscillator(), heelGain = audioCtx.createGain();
+  heel.frequency.setValueAtTime(105, t);
+  heel.frequency.exponentialRampToValueAtTime(46, t + 0.14);
+  heelGain.gain.setValueAtTime(0.26, t);
+  heelGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+  heel.connect(heelGain).connect(out);
+  heel.start(t);
+  heel.stop(t + 0.17);
+  const sole = audioCtx.createBufferSource(), filter = audioCtx.createBiquadFilter(), soleGain = audioCtx.createGain();
+  sole.buffer = noiseBuf;
+  sole.loop = true;
+  filter.type = "bandpass";
+  filter.frequency.value = 1350;
+  soleGain.gain.setValueAtTime(0.0001, t);
+  soleGain.gain.linearRampToValueAtTime(0.15, t + 0.054);
+  soleGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.16);
+  sole.connect(filter).connect(soleGain).connect(out);
+  sole.start(t);
+  sole.stop(t + 0.17);
 }
 // a wet rasp with a low rattle under it; louder the closer it is
 function playCreatureBreath(x, z, near) {
@@ -835,7 +860,7 @@ function playKnock() {
 }
 
 function toggleFlashlight() {
-  if (state.hiding) return;
+  if (state.hiding || state.flags.capturePhase === "bound") return;
   if (state.flags.hints && state.flags.hints.f) hideHint();
   if (!state.inventory.flashlight) {
     return;
@@ -932,6 +957,7 @@ let runAtTitle = false;
 let nextAutosave = 0;
 
 function runLocation(x, z) {
+  if (inStorageRoom(x, z)) return "Storage room";
   if (x < 21 && z >= DOOR_ROW) return "Outside";
   if (levelOf(x) === 2) return z >= 13 ? "Lower level" : "Basement";
   return levelOf(x) === 1 ? "Second floor" : "Ground floor";
@@ -1034,7 +1060,15 @@ function restoreRun(save) {
   if (state.flags.props?.lobbyDies) state.flags.lobbyDead = true; // finish a light failure that was already triggered
   enterExplore({ x: position.x, z: position.z, yaw: position.yaw });
   camera.rotation.x = position.pitch;
-  if (save.finale) finale = restoreCreature(save.finale, save.finale.model ? makeCreature(1.55) : null);
+  if (save.finale) {
+    finale = restoreCreature(save.finale, save.finale.model ? makeJohn() : null);
+    if (finale.mode === "dying") {
+      finale.mode = "won";
+      state.flags.finaleWon = true;
+      if (finale.mesh) finale.mesh.visible = false;
+      buildWorld();
+    }
+  }
   husks = save.husks.map((record) => {
     const h = restoreCreature(record, record.data.boss ? makeGrinner() : makeHuskMesh(record.data.v));
     if (typeof record.puddle === "boolean") {
@@ -1502,7 +1536,7 @@ function enterExplore(at) {
   yawObject.rotation.y = at ? at.yaw : 0;
   camera.rotation.x = 0;
   buildWorld();
-  yawObject.position.y = EYE_HEIGHT + floorHeight(yawObject.position.x, yawObject.position.z);
+  yawObject.position.y = state.flags.capturePhase === "bound" ? 1.06 : EYE_HEIGHT + floorHeight(yawObject.position.x, yawObject.position.z);
   clock.start();
   renderer.setAnimationLoop(gameLoop);
   if (!at) {
@@ -1819,7 +1853,7 @@ heldAxe.rotation.set(0.5, 1.2, 0.9);
 heldAxe.scale.setScalar(0.7);
 heldAxe.visible = false;
 camera.add(heldAxe);
-let heldBobTime = 0, heldStride = 0, heldRaise = 1, posedItem = null;
+let heldBobTime = 0, heldStride = 0, heldRaise = 1, posedItem = null, restrainedHands = null;
 
 // The night sky: scattered stars and a pale moon (never fogged).
 (function buildSky() {
@@ -1854,7 +1888,7 @@ const AXE_HIT = { p: [-0.05, -0.34, -0.7], r: [1.0, 1.35, -0.55] };
 const AXE_FOLLOW = { p: [-0.12, -0.38, -0.63], r: [1.16, 1.44, -0.72] };
 const SWING_TIME = { wind: 0.22, hit: 0.14, back: 0.3 };
 function swingAxe() {
-  if (state.hiding) return;
+  if (state.hiding || state.flags.capturePhase === "bound") return;
   if (state.phase !== "explore" || state.activeNpc || state.transition || state.flags.tut === "open") return;
   if (state.held !== "axe" || !state.inventory.axe || state.swing) return;
   state.swing = { t: 0, hit: false };
@@ -1925,7 +1959,29 @@ function swingImpact() {
 }
 
 function updateHeldFlashlight(dt) {
-  if (state.hiding || state.reach) {
+  const bound = state.flags.capturePhase === "bound" && !state.transition;
+  if (bound && !restrainedHands) {
+    restrainedHands = new THREE.Group();
+    const sleeve = new THREE.MeshStandardMaterial({ color: 0x383e3a, roughness: 0.92 });
+    const skin = new THREE.MeshStandardMaterial({ color: 0xac8a73, roughness: 0.85 });
+    const fabric = new THREE.MeshStandardMaterial({ color: 0x956a49, roughness: 0.95 });
+    for (const side of [-1, 1]) {
+      const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.044, 0.14, 4, 8), sleeve);
+      forearm.position.set(side * 0.068, -0.285, -0.29);
+      forearm.rotation.x = 1.13;
+      forearm.rotation.z = -side * 0.2;
+      const fist = new THREE.Mesh(new THREE.SphereGeometry(0.043, 10, 8), skin);
+      fist.scale.set(0.85, 0.72, 1.25);
+      fist.position.set(side * 0.044, -0.25, -0.41);
+      restrainedHands.add(forearm, fist);
+    }
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.184, 0.068, 0.045), fabric);
+    strap.position.set(0, -0.27, -0.365);
+    restrainedHands.add(strap);
+    camera.add(restrainedHands);
+  }
+  if (restrainedHands) restrainedHands.visible = bound;
+  if (state.hiding || state.reach || state.flags.capturePhase === "bound") {
     heldAxe.visible = heldFlashlight.visible = false;
     posedItem = null;
     return;
@@ -2859,6 +2915,106 @@ function disposeWorld() {
   });
 }
 
+const victimModels = new Map();
+let bloodSpillTexture;
+
+function inStorageRoom(x, z) {
+  return x >= 1 && x < 4 && z >= 1 && z < 4;
+}
+
+function makeBloodSpill() {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 128;
+  const paint = canvas.getContext("2d");
+  let seed = 101;
+  const random = () => ((seed = seed * 48271 % 2147483647) / 2147483647);
+  for (let i = 0; i < 56; i++) {
+    const clump = i < 28;
+    paint.fillStyle = clump ? "#471010" : "#761518";
+    paint.globalAlpha = clump ? 0.72 : 0.55;
+    paint.beginPath();
+    paint.ellipse(64 + (random() - 0.5) * (clump ? 64 : 112), 58 + (random() - 0.5) * (clump ? 50 : 102),
+      (clump ? 8 : 1) + random() * (clump ? 16 : 3), (clump ? 7 : 1) + random() * (clump ? 14 : 4),
+      random() * Math.PI, 0, Math.PI * 2);
+    paint.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function makeVictim(victim) {
+  const model = new THREE.Group();
+  model.name = victim.id;
+  model.position.set(victim.x, 0, victim.y);
+  model.rotation.y = victim.yaw;
+  const material = (color, roughness = 0.8) => new THREE.MeshStandardMaterial({ color, roughness });
+  const skin = material(0x9c8273), shirt = material(victim.coat), trousers = material(0x292b2b);
+  const boots = material(0x1c1b1a), blood = material(0x641719, 0.34), tissue = material(0x8a3237, 0.38);
+  const ball = new THREE.SphereGeometry(1, 12, 8);
+  const part = (mat, x, y, z, w, h, d, tilt = 0) => {
+    const mesh = new THREE.Mesh(ball, mat);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, d);
+    mesh.rotation.y = tilt;
+    model.add(mesh);
+    return mesh;
+  };
+  bloodSpillTexture ||= makeBloodSpill();
+  const stain = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 2.3), new THREE.MeshStandardMaterial({
+    map: bloodSpillTexture, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2,
+  }));
+  stain.rotation.x = -Math.PI / 2;
+  stain.position.set(0.03, 0.019, 0.08);
+  stain.userData.noShadow = true;
+  model.add(stain);
+  part(shirt, 0, 0.145, -0.17, 0.245, 0.145, 0.32);
+  part(trousers, 0, 0.105, 0.27, 0.19, 0.105, 0.22);
+  part(skin, -0.045, 0.115, -0.64, 0.115, 0.105, 0.146, 0.32);
+  part(boots, -0.06, 0.10, -0.72, 0.116, 0.102, 0.083);
+  part(blood, 0.045, 0.15, -0.54, 0.074, 0.064, 0.073);
+  for (const side of [-1, 1]) {
+    part(shirt, side * 0.29, 0.101, -0.20, 0.078, 0.077, 0.24, side * 0.39);
+    part(skin, side * 0.45, 0.062, -0.01, 0.063, 0.036, 0.102, side * 0.65);
+    part(trousers, side * 0.121, 0.099, 0.58, 0.092, 0.09, 0.35, side * 0.11);
+    part(boots, side * 0.157, 0.061, 0.92, 0.081, 0.065, 0.155, side * 0.23);
+    part(boots, -0.045 + side * 0.038, 0.207, -0.622, 0.026, 0.006, 0.009, 0.32);
+  }
+  if (victim.exposed) {
+    part(blood, 0.021, 0.135, 0.085, 0.186, 0.105, 0.23, -0.2);
+    part(tissue, 0.12, 0.186, 0.15, 0.067, 0.051, 0.098);
+    part(tissue, -0.08, 0.172, 0.06, 0.076, 0.05, 0.066);
+    const curves = [
+      [[-0.12, 0.21, 0.00], [0.01, 0.23, 0.02], [0.11, 0.187, 0.12], [-0.04, 0.19, 0.23], [-0.21, 0.07, 0.18], [-0.27, 0.041, 0.31]],
+      [[0.06, 0.21, 0.05], [0.00, 0.18, 0.13], [0.15, 0.16, 0.20], [0.25, 0.065, 0.15], [0.24, 0.034, 0.27]],
+    ];
+    for (const points of curves) {
+      const path = new THREE.CatmullRomCurve3(points.map(([x, y, z]) => new THREE.Vector3(x, y, z)));
+      model.add(new THREE.Mesh(new THREE.TubeGeometry(path, 16, 0.028, 7, false), tissue));
+    }
+  }
+  return model;
+}
+
+function addCrimeScenes() {
+  const level = levelOf(yawObject.position.x);
+  for (const victim of VICTIMS) {
+    if (levelOf(victim.x) !== level) continue;
+    if (!victimModels.has(victim.id)) victimModels.set(victim.id, makeVictim(victim));
+    worldGroup.add(victimModels.get(victim.id));
+  }
+  if (level !== 0) return;
+  // An inset steel door and furniture mark the storage room. The exit leads back to reception.
+  addBox(0.9, 2.15, 0.075, CAPTIVITY.exit.x, 1.08, 3.95, 0x353d38);
+  addBox(0.14, 0.06, 0.08, CAPTIVITY.exit.x + 0.25, 0.97, 3.89, 0x909087);
+  addBox(0.41, 0.08, 0.4, 2.25, 0.45, 2.87, 0x50362a);
+  addBox(0.4, 0.65, 0.08, 2.25, 0.76, 3.06, 0x50362a);
+  for (const x of [2.1, 2.4]) for (const z of [2.72, 3.01]) addBox(0.06, 0.45, 0.06, x, 0.225, z, 0x32271e);
+  const light = new THREE.PointLight(0xc18a57, 13, 6, 2);
+  light.position.set(2.43, 2.25, 2.2);
+  worldGroup.add(light);
+}
+
 function buildWorld() {
   clearFurnitureViews();
   disposeWorld();
@@ -2877,12 +3033,10 @@ function buildWorld() {
   swayers = [];
   flies = [];
   openAnims = [];
-  windowRun = null;
   aptPillow = {};
   aptDoors = {};
   doorAnims = [];
   lootMeshes = {};
-  bedEyes = null;
   clearScares();
 
   const rows = MAP.length;
@@ -3066,6 +3220,7 @@ function buildWorld() {
     if (yawObject.position.x < 21) APT_DEFS.forEach(addApartment);
   }
   if (levelOf(yawObject.position.x) === 2) addBasementDecor();
+  addCrimeScenes();
   addFluorescents();
   addInkDecor();
   addActivities();
@@ -3323,19 +3478,6 @@ function addApartment(a) {
     pm.rotation.y = 0.06;
     aptPillow[a.id] = { m: pm, bx: ox + 0.55, by: 0.53, bz: 0.88 };
   }
-  if (a.id === "apt2") {
-    const eyes = new THREE.Group();
-    const em = new THREE.MeshBasicMaterial({ color: 0xe8e4b0, fog: false });
-    [-0.045, 0.045].forEach((dx) => {
-      const e1 = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.012, 0.01), em);
-      e1.position.x = dx;
-      eyes.add(e1);
-    });
-    eyes.position.set(ox + 0.55, 0.13, 2.28);
-    eyes.visible = false;
-    worldGroup.add(eyes);
-    bedEyes = { g: eyes, t: 0, gone: false };
-  }
   furn(1.25, 0.35, 0, [0.4, 0.4], (b) => {
     b(0.4, 0.5, 0.4, 0, 0.25, 0, wood);
     b(0.3, 0.12, 0.02, 0, 0.34, 0.21, darkwood);
@@ -3498,7 +3640,6 @@ function updateDoorAnims(dt) {
     }
   }
 }
-let bedEyes = null; // each bed's pillow (it lifts when you check under it)
 function playDrawerSound(fridge) {
   if (!audioReady()) return;
   const t = audioCtx.currentTime;
@@ -3593,7 +3734,7 @@ function startOpenAnim(h) {
       taken.position.set(0, 0.06, -0.2); mover.add(front, tray, knob, taken); mover.position.z = 0.36; G.add(mover);
     } else { taken.position.set(0, 0.02, -0.12); G.add(taken); }
   } else {
-    G.position.set(h.x, 0.5, h.y); G.add(taken);
+    G.position.set(h.x, h.victim ? 0.28 : 0.5, h.y); G.add(taken);
   }
   worldGroup.add(G); openAnims.push({ G, mover, kind: sp ? sp.anim : "contents", pillow, taken, h });
   return true;
@@ -3606,67 +3747,11 @@ function updateOpenAnims() {
 }
 
 
-// ---- something runs past apartment 2's window the moment the light comes on ------------------------
-let windowRun = null;
+// Someone passes outside Apartment 2 when the power comes on.
 function startWindowRun() {
-  windowRun = { t: 0, g: null };
-}
-function updateWindowRun(dt) {
-  const w = windowRun;
-  if (!w) return;
-  w.t += dt;
-  if (!w.g && w.t >= 0.35) {
-    const x0 = 6.5 - 0.47, x1 = 6.5 + 0.47;
-    const clip = [new THREE.Plane(new THREE.Vector3(1, 0, 0), -x0), new THREE.Plane(new THREE.Vector3(-1, 0, 0), x1)];
-    const m = new THREE.MeshBasicMaterial({ color: 0x000000, clippingPlanes: clip, fog: false });
-    const G = new THREE.Group();
-    const part = (sx, sy, sz, x, y, z, rz) => {
-      const b = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), m);
-      b.position.set(x, y, z);
-      b.rotation.z = rz || 0;
-      G.add(b);
-      return b;
-    };
-    part(0.2, 0.34, 0.06, 0, 0.62, 0, 0.35); // hunched torso
-    part(0.13, 0.15, 0.06, -0.06, 0.88, 0, 0); // head
-    part(0.05, 0.55, 0.04, -0.14, 0.62, 0, 1.0); // long arms
-    part(0.05, 0.55, 0.04, 0.12, 0.7, 0, -0.9);
-    w.l1 = part(0.07, 0.5, 0.05, -0.04, 0.25, 0, 0);
-    w.l2 = part(0.07, 0.5, 0.05, 0.08, 0.25, 0, 0);
-    G.position.set(6.5 + 1.2, 1.2, 0.045);
-    worldGroup.add(G);
-    w.g = G;
-    w.t0 = w.t;
-    playSkitter();
-    playKnock();
-  }
-  if (w.g) {
-    const k = (w.t - w.t0) / 0.3;
-    w.g.position.x = 6.5 + 1.2 - k * 2.4; // right to left, very fast
-    w.l1.rotation.z = Math.sin(k * 30) * 0.9;
-    w.l2.rotation.z = -Math.sin(k * 30) * 0.9;
-    if (k >= 1) {
-      worldGroup.remove(w.g);
-      windowRun = null;
-    }
-  }
-}
-
-
-// something under apartment 2's bed looks back at you when you come near
-function updateBedEyes(dt) {
-  const b = bedEyes;
-  if (!b || b.gone) return;
-  const p = yawObject.position;
-  const d = Math.hypot(p.x - b.g.position.x, p.z - b.g.position.z);
-  b.t += dt;
-  const watching = d < 3.0 && state.phase === "explore";
-  b.g.visible = watching && Math.sin(b.t * 2.3) > -0.85 && !(b.t % 4 > 3.7);
-  if (watching && d < 1.15) {
-    b.gone = true;
-    b.g.visible = false;
-    playSkitter();
-  }
+  playHumanStep(6.9, 0.4);
+  afterGameplay(() => playHumanStep(5.5, 0.35), 360);
+  afterGameplay(() => playHumanStep(4.6, 0.6), 740);
 }
 
 
@@ -4010,7 +4095,7 @@ function removeEyes(o, quiet) {
 function updateEyes(dt) {
   const L = eyeSet.list;
   const p = yawObject.position, lvl = levelOf(p.x);
-  const blocked = state.phase !== "explore" || state.transition || state.hiding || isOutside() || state.flags.finale;
+  const blocked = lvl < 2 || state.phase !== "explore" || state.transition || state.hiding || isOutside() || state.flags.finale;
   if (blocked) { L.slice().forEach((o) => removeEyes(o, true)); return; }
   const fx = -Math.sin(yawObject.rotation.y), fz = -Math.cos(yawObject.rotation.y);
   const beamOn = state.flashlightOn && flashlightCurrentIntensity > 1;
@@ -4325,9 +4410,78 @@ function initPost() {
 }
 postFX = initPost();
 
-// ---- the ending: the elevator's second ride, a room under the cellar, and something that hates the light ----
-const FINALE = { start: { x: 51.7, y: 16.5, yaw: -Math.PI / 2 }, lamp: { x: 60.5, z: 16.5 }, boss: { x: 62.1, z: 16.5 } };
+// The first clear look at the stalker is under the lower-level work light.
+const FINALE = { start: { x: 51.7, y: 16.5, yaw: -Math.PI / 2 }, gateX: 54.85, lamp: { x: 60.5, z: 16.5 }, boss: { x: 62.1, z: 16.5 } };
 let finale = null;
+
+function makeJohn() {
+  const figure = new THREE.Group(), torso = new THREE.Group(), head = new THREE.Group();
+  figure.add(torso);
+  torso.add(head);
+  head.position.set(0, 1.60, 0.075);
+  const mat = (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.88 });
+  const coat = mat(0x343132), collar = mat(0x252424), pants = mat(0x26272a);
+  const leather = mat(0x17181b), skin = mat(0xab8b75), hair = mat(0x39271e);
+  const blood = mat(0x541418), shade = mat(0x241916), pupil = mat(0x161a17), eye = mat(0xc7b8a5);
+  const ball = new THREE.SphereGeometry(1, 14, 10);
+  const part = (parent, material, x, y, z, w, h, d) => {
+    const mesh = new THREE.Mesh(ball, material);
+    mesh.position.set(x, y, z);
+    mesh.scale.set(w, h, d);
+    parent.add(mesh);
+    return mesh;
+  };
+  const jacket = new THREE.Mesh(new THREE.CylinderGeometry(0.275, 0.224, 0.69, 12), coat);
+  jacket.position.y = 1.20;
+  jacket.scale.z = 0.61;
+  torso.add(jacket);
+  part(torso, collar, 0, 1.51, 0.048, 0.135, 0.082, 0.133);
+  part(torso, skin, 0, 1.596, 0.075, 0.055, 0.092, 0.057);
+  part(torso, coat, 0, 0.93, -0.018, 0.25, 0.15, 0.13);
+  part(torso, blood, 0.12, 1.13, 0.124, 0.077, 0.115, 0.024);
+  part(torso, blood, -0.14, 1.37, 0.118, 0.055, 0.051, 0.027);
+  part(head, skin, 0, 0.142, 0.015, 0.117, 0.151, 0.093);
+  part(head, skin, 0, 0.067, 0.049, 0.09, 0.074, 0.073);
+  part(head, hair, 0, 0.237, -0.009, 0.117, 0.072, 0.096);
+  part(head, skin, 0, 0.133, 0.103, 0.027, 0.049, 0.032);
+  part(head, shade, 0, 0.073, 0.108, 0.042, 0.01, 0.011);
+  part(head, blood, -0.076, 0.113, 0.081, 0.017, 0.037, 0.013);
+  const arms = [], legs = [];
+  for (const side of [-1, 1]) {
+    part(head, skin, 0.111 * side, 0.138, 0.004, 0.018, 0.03, 0.018);
+    part(head, shade, 0.047 * side, 0.167, 0.092, 0.037, 0.019, 0.017);
+    part(head, eye, 0.042 * side, 0.161, 0.102, 0.024, 0.011, 0.011);
+    part(head, pupil, 0.041 * side, 0.161, 0.110, 0.009, 0.01, 0.005);
+    const arm = new THREE.Group(), leg = new THREE.Group();
+    arm.position.set(side * 0.245, 1.435, -0.005);
+    arm.rotation.z = side * 0.14;
+    torso.add(arm);
+    part(arm, coat, 0, -0.175, 0, 0.10, 0.215, 0.093);
+    part(arm, skin, 0, -0.414, 0.015, 0.052, 0.094, 0.047);
+    leg.position.set(side * 0.12, 0.92, -0.017);
+    figure.add(leg);
+    part(leg, pants, 0, -0.36, 0.008, 0.095, 0.407, 0.09);
+    part(leg, leather, 0, -0.84, 0.058, 0.086, 0.073, 0.15);
+    arms.push(arm);
+    legs.push(leg);
+  }
+  figure.name = "John";
+  figure.userData = { torso, head, arms, legs };
+  return figure;
+}
+
+function animateJohn(figure, t, pace, shielding) {
+  const { torso, head, arms, legs } = figure.userData;
+  const stride = Math.sin(t * 8.5) * Math.min(0.65, pace * 0.25);
+  torso.rotation.x = shielding ? -0.25 : Math.min(0.17, pace * 0.07);
+  torso.position.y = Math.abs(stride) * 0.035;
+  head.rotation.x = shielding ? -0.3 : -torso.rotation.x * 0.6;
+  arms.forEach((arm, index) => {
+    arm.rotation.x = shielding ? -1.17 - index * 0.17 : (index ? -1 : 1) * stride * 0.73;
+    legs[index].rotation.x = (index ? 1 : -1) * stride;
+  });
+}
+
 function startFinale() {
   state.flags.finale = true;
   state.entity.mode = "done";
@@ -4336,7 +4490,7 @@ function startFinale() {
   clearFinaleBoss();
   // the second ride: you turn the key, and the car goes down past the floor you know
   playElevatorRide({ from: "2", to: "B" }, () => {
-    finale = { mode: "arrive", t: 0, stare: 0, frozen: 0, x: FINALE.boss.x, z: FINALE.boss.z, path: null, repath: 0, speed: 2.3, mesh: null };
+    finale = { mode: "arrive", t: 0, x: FINALE.boss.x, z: FINALE.boss.z, path: null, repath: 0, speed: 2.65, mesh: null };
     startTransition(FINALE.start);
   });
 }
@@ -4359,18 +4513,16 @@ function addFinale() {
     addBox(0.7, 3, 0.7, x, 1.5, z, 0x8a7a70);
     addSolid(x, z, 0.7, 0.7);
   });
-  // eyes in the walls
-  [1, 2, 3].forEach((s, i) => {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(1.4, 0.7), new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(drawEyesTex(s + 7)), transparent: true, roughness: 1 }));
-    m.position.set(53 + i * 3.6, 1.7, 14.02);
-    worldGroup.add(m);
-    const m2 = m.clone();
-    m2.position.set(55 + i * 3.6, 1.7, 18.98);
-    m2.rotation.y = Math.PI;
-    worldGroup.add(m2);
-  });
-  // the elevator you came down in: its light only comes back once the room is quiet
   const won = !!state.flags.finaleWon;
+  addBox(0.24, 0.19, 5, FINALE.gateX, 2.78, 16.5, 0x505555);
+  [14.1, 18.9].forEach((z) => addBox(0.21, 2.8, 0.16, FINALE.gateX, 1.4, z, 0x4a5051));
+  for (let i = 0; i <= 17; i++) addBox(0.07, won ? 2.57 : 0.35, 0.067, FINALE.gateX, won ? 1.29 : 2.5, 14.19 + i * 0.27, 0x535958);
+  if (won) addSolid(FINALE.gateX, 16.5, 0.22, 5.0);
+  addBox(0.29, 0.27, 0.19, 53.6, 1.15, 15.55, 0x6b3123);
+  addBox(0.20, 0.055, 0.06, 53.6, won ? 1.08 : 1.26, 15.68, 0xc6a364);
+  const station = new THREE.PointLight(0xeba960, 3.5, 5, 2);
+  station.position.set(53.6, 1.95, 15.55);
+  worldGroup.add(station);
   addBox(0.05, 2.3, 1.1, 50.04, 1.15, 16.5, won ? 0xc8d4c0 : 0x2a2c2e);
   const el = new THREE.PointLight(0xbfd8ff, won ? 1.4 : 0.15, 6, 2);
   el.position.set(50.8, 2.2, 16.5);
@@ -4381,10 +4533,25 @@ function addFinale() {
   addBox(0.12, 0.3, 0.12, FINALE.lamp.x + 0.3, 0.85, FINALE.lamp.z - 0.1, 0x6a6a5a);
   addBox(0.2, 0.012, 0.28, FINALE.lamp.x - 0.2, 0.71, FINALE.lamp.z + 0.05, 0xd6cfb6);
   addBox(0.3, 0.4, 0.03, FINALE.lamp.x, 1.1, FINALE.lamp.z - 0.35, 0x2a2018); // a framed photograph
-  const lamp = new THREE.PointLight(0xffb060, won ? 1.0 : 1.7, 8, 2);
-  lamp.position.set(FINALE.lamp.x + 0.3, 1.2, FINALE.lamp.z);
+  const lamp = new THREE.PointLight(0xffd4a1, 12, 8, 2);
+  lamp.position.set(60.0, 2.25, 16.13);
   worldGroup.add(lamp);
-  flickerLights.push({ light: lamp, base: won ? 1.0 : 1.7, phase: 0.7 });
+}
+function pullFinalGate() {
+  if (state.flags.finaleWon) return;
+  if (finale?.mode !== "chase") {
+    showMessage("Someone's across the gate. Get a look, then come back to the lever.");
+    return;
+  }
+  if (finale.x < FINALE.gateX + 0.36 || yawObject.position.x >= FINALE.gateX - 0.32) {
+    showMessage("Get back across the gate while he's on the far side.");
+    return;
+  }
+  finale.mode = "won";
+  state.flags.finaleWon = true;
+  playBang();
+  buildWorld();
+  showMessage("John is trapped. Get back to the elevator.");
 }
 function updateFinale(dt) {
   if (!finale || state.phase !== "explore" || state.transition) return;
@@ -4398,47 +4565,33 @@ function updateFinale(dt) {
   if (finale.mode === "lurk") {
     if (Math.hypot(p.x - FINALE.lamp.x, p.z - FINALE.lamp.z) < 4.6) {
       if (!finale.mesh) {
-        finale.mesh = makeCreature(1.55);
+        finale.mesh = makeJohn();
         scene.add(finale.mesh);
       }
-      finale.x = FINALE.boss.x; finale.z = FINALE.boss.z; finale.stare = 0; finale.frozen = 0; finale.path = null;
+      finale.x = FINALE.boss.x; finale.z = FINALE.boss.z; finale.path = null;
+      finale.mesh.position.set(finale.x, 0, finale.z);
+      finale.mesh.rotation.y = Math.atan2(p.x - finale.x, p.z - finale.z);
       finale.mesh.visible = true;
       finale.mode = "chase";
-      finale.speed = 2.3;
-      playScreech();
-      playBang();
-      scareBlackout = 0.9;
-      doorShake = 0.5;
+      finale.speed = 2.65;
+      state.flags.johnRevealed = true;
+      say("John? It was you.", 2700);
+      afterGameplay(() => {
+        if (state.flags.finaleWon) return;
+        say("Get back across the gate. Pull the lever.", 2900);
+      }, 3000);
+      playSting();
     }
     return;
   }
   const m = finale.mesh;
-  if (finale.mode === "dying") {
-    finale.die -= dt;
-    m.visible = Math.random() > 0.3 && finale.die > 0;
-    m.scale.y = Math.max(0.05, finale.die / 1.4);
-    if (finale.die <= 0) {
-      m.visible = false;
-      finale.mode = "won";
-      state.flags.finaleWon = true;
-      playSting();
-      buildWorld(); // the elevator lights up
-      showMessage("The elevator hums.");
-    }
+  if (finale.mode === "won") {
+    if (m?.visible) animateJohn(m, finale.t, 0, false);
     return;
   }
   if (finale.mode !== "chase") return;
   const dx = p.x - finale.x, dz = p.z - finale.z, d = Math.hypot(dx, dz);
   const lit = entityInBeam(finale);
-  if (lit) finale.stare += dt;
-  else finale.stare = Math.max(0, finale.stare - dt * 0.5);
-  if (finale.stare >= ENTITY_STARE_LIMIT) {
-    finale.mode = "dying";
-    finale.die = 1.4;
-    afterGameplay(() => playVoice("exhale", 0.8, 1), 1500);
-    m.scale.y = 1;
-    return;
-  }
   finale.speed = Math.min(3.3, finale.speed + dt * 0.03);
   m.rotation.y = Math.atan2(dx, dz);
   if (!lit) {
@@ -4458,7 +4611,12 @@ function updateFinale(dt) {
   } else {
     m.position.set(finale.x + (Math.random() - 0.5) * 0.03, 0, finale.z + (Math.random() - 0.5) * 0.03);
   }
-  animateCreature(m.userData, finale.t, lit ? 0 : finale.speed, 0.8, lit);
+  animateJohn(m, finale.t, lit ? 0 : finale.speed, lit);
+  finale.bootTimer = (finale.bootTimer || 0) - dt;
+  if (!lit && finale.bootTimer <= 0) {
+    finale.bootTimer = 0.35;
+    playHumanStep(finale.x, finale.z);
+  }
   const near = Math.max(0, 1 - d / 8);
   entityTension = Math.max(entityTension, near);
   const v = document.getElementById("fear-vignette");
@@ -4468,7 +4626,6 @@ function updateFinale(dt) {
     playSting();
     m.visible = false;
     finale.mode = "lurk";
-    finale.stare = 0;
     startTransition(FINALE.start);
   }
 }
@@ -4480,23 +4637,23 @@ function startEnding() {
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
   const ov = document.getElementById("ending-overlay");
   // two endings: how much of John's story you pieced together decides which one you get
-  const STORY_IDS = ["nSep2", "nSep25", "johnJournal", "note5", "mazeNote0", "mazeNote1", "nestNote"];
+  const STORY_IDS = ["nSep2", "nSep25", "johnJournal", "note5", "mazeNote0", "mazeNote1", "nestNote",
+    "tenantStatement", "maintenanceSlip", "elevatorRecord", "storageNote"];
   const found = STORY_IDS.filter((id) => state.inventory[id]).length;
   const knowsAll = found >= 4 && state.inventory.nestNote;
   const lines = knowsAll
     ? [
         "The elevator carries you up through the dark.",
-        "You read every page he left. You know whose coat it wore.",
-        "In the shaft something says your name, in his voice. Then it lets you go.",
-        state.inventory.jPhoto ? "You set his photograph on the reception desk, where the lamp can find it." : "You set the lamp on the reception desk, where he can find it.",
-        "The front door stands open. Morning is coming up grey on the street.",
-        "You leave the light on for him.",
+        "John calls your name from behind the steel gate. You have heard that voice through a dozen doors tonight.",
+        "On the reception desk you lay out the evidence, one piece at a time.",
+        state.inventory.jPhoto ? "His photograph goes beside the statements. You take the names with you." : "The people upstairs left names. You take those names with you.",
+        "Outside, the street is turning grey. You go to find help.",
       ]
     : [
         "The elevator carries you up through the dark.",
         "The lobby is quiet. The front door stands open to the street.",
-        "Behind you the shaft hums once, and then it is still.",
-        "You came here looking for John. You never learn what he became.",
+        "You came looking for John. Now you know whose footsteps were outside every door.",
+        "Above you the elevator cable goes quiet.",
         "You walk out. You do not look back.",
       ];
   const box = document.getElementById("ending-lines");
@@ -6472,7 +6629,7 @@ function canStand(x, z) {
   return !(isWall(x - r, z - r) || isWall(x + r, z - r) || isWall(x - r, z + r) || isWall(x + r, z + r) || isWall(x, z - r) || isWall(x, z + r) || isWall(x - r, z) || isWall(x + r, z));
 }
 function tryMovePlayer(dt) {
-  if (state.phase !== "explore" || state.activeNpc || state.flags.tut === "open" || state.transition || state.hiding) {
+  if (state.phase !== "explore" || state.activeNpc || state.flags.tut === "open" || state.transition || state.hiding || state.flags.capturePhase === "bound") {
     moveVX = moveVZ = 0;
     return; // frozen mid-dialogue, or tucked into a locker
   }
@@ -6552,11 +6709,7 @@ function checkJohnRoom() {
   const p = yawObject.position;
   if (p.x > JOHN_ROOM.minX && p.x < JOHN_ROOM.maxX && p.z > JOHN_ROOM.minY && p.z < JOHN_ROOM.maxY) {
     state.flags.enteredJohnRoom = true;
-    if (!state.flags.powerOn) {
-      state.entity.mode = "done"; // ends the ground-floor chase (the other floors are separate)
-      entityGroup.visible = false;
-      setFear(0);
-    }
+    say("His coat is gone. So are his boots.", 2600);
   }
 }
 
@@ -7014,7 +7167,7 @@ let bounceTick = 0, bounceDist = 8;
 
 // change batteries: the quick key (R) or Use in the inventory
 function useBatteries() {
-  if (state.hiding) return false;
+  if (state.hiding || state.flags.capturePhase === "bound") return false;
   if (state.batteries <= 0 || state.batteryLevel >= 100) return false;
   state.batteries -= 1;
   state.batteryLevel = 100;
@@ -7136,6 +7289,10 @@ function focusedDoorTarget() {
 }
 
 function nearestInteractable() {
+  if (state.transition) return null;
+  if (state.flags.capturePhase === "bound") {
+    return { type: "restraint", label: "Rock the chair (" + (state.flags.chairMoves || 0) + "/3)" };
+  }
   const focusedDoor = focusedDoorTarget();
   if (focusedDoor) return focusedDoor;
   const px = yawObject.position.x;
@@ -7183,6 +7340,7 @@ function nearestInteractable() {
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.serviceBell && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.upstairsTv && (!inUpstairsTvRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
+    if (h.victim && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
@@ -7210,6 +7368,8 @@ function nearestInteractable() {
       }
       if (h.lightSwitch) label = state.flags.apt2Light ? "" : "Flip Light Switch";
       if (h.elevatorDown && state.inventory.elevKey) label = "Use Elevator Key";
+      if (h.storageExit && state.inventory.storageKey) label = "Escape to Reception";
+      if (h.finalGateLever && state.flags.finaleWon) label = "";
       if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
       // A hotspot with no prompt (already searched, used, pulled, or not ready) must not hide a door or a locker
       // that is nearby. The boards are the one silent hotspot that still has to work, and only when no door is in reach.
@@ -7232,16 +7392,17 @@ function updatePlayerHeight(dt) {
     if (!tr.done && tr.t >= 0.3) {
       tr.done = true;
       travel(tr.to);
-      p.y = EYE_HEIGHT + floorHeight(p.x, p.z);
+      p.y = state.flags.capturePhase === "bound" ? 1.06 : EYE_HEIGHT + floorHeight(p.x, p.z);
     }
     if (tr.t >= 0.65) {
       state.transition = null;
       document.getElementById("transition-fade").classList.remove("active");
+      if (state.flags.capturePhase === "bound") say("My wrists are tied. I can rock the chair.", 3200);
     }
     return;
   }
   crouchK += ((state.phase === "explore" && state.crouch ? 1 : 0) - crouchK) * Math.min(1, dt * 9);
-  const target = EYE_HEIGHT - CROUCH_DROP * crouchK - reachDrop + floorHeight(p.x, p.z);
+  const target = state.flags.capturePhase === "bound" ? 1.06 : EYE_HEIGHT - CROUCH_DROP * crouchK - reachDrop + floorHeight(p.x, p.z);
   p.y += (target - p.y) * Math.min(1, dt * 10);
   const s = stairAt(p.x, p.z);
   if (s && s.to && state.phase === "explore") {
@@ -7339,7 +7500,7 @@ function updateInteractPrompt() {
   updateTutorialBanner();
   updateControlHints();
   const prompt = document.getElementById("interact-prompt");
-  if (state.activeNpc || state.hiding || state.phase === "breaker" || !state.settings.showPrompts) {
+  if (state.activeNpc || state.hiding || state.phase === "breaker" || (!state.settings.showPrompts && state.flags.capturePhase !== "bound")) {
     prompt.classList.add("hidden");
     return;
   }
@@ -7384,6 +7545,8 @@ function furnitureAction(h) {
   const name = h.optionalSupply ? "supply case" : h.label.replace(/^(Search|Check|Open)\s+/i, "");
   const pillow = spotOf(h)?.sp.anim === "pillow";
   const items = furnitureContents(h), inspected = !!(state.flags.inspected || {})[h.id];
+  if (h.victim && inspected && !items.length) return { label: "Searched: body" };
+  if (h.victim && !furnitureIsOpen(h)) return { label: "Search body" };
   if (!furnitureIsOpen(h)) return { label: (pillow ? "Lift " : "Open ") + name + (inspected ? items.length ? " (items inside)" : " (empty)" : "") };
   if (!items.length) return { label: (pillow ? "Lower " : "Close ") + name + " (empty)" };
   let selected = items[0], best = -Infinity;
@@ -7428,7 +7591,11 @@ function interactFurniture(h, requestedKey) {
     state.flags.furnitureOpen = state.flags.furnitureOpen || {}; state.flags.furnitureOpen[h.id] = true;
     if (!items.length) { state.flags.looted = state.flags.looted || {}; state.flags.looted[h.id] = true; }
     if (isDoorSpot(spotOf(h))) { toggleDoor(h); startOpenAnim(h); }
-    else { playDrawerSound(!!h.optionalSupply); if (!h.optionalSupply) startOpenAnim(h); }
+    else {
+      if (!h.victim) playDrawerSound(!!h.optionalSupply);
+      else playClick();
+      if (!h.optionalSupply) startOpenAnim(h);
+    }
     if (h.optionalSupply && optionalSupplyVisual) optionalSupplyVisual.lid.rotation.x = -2.2;
     emitHunterNoise(h.x, h.y, h.optionalSupply ? OPTIONAL_SUPPLIES.noiseRange : FURNITURE_OPEN_NOISE_RANGE, "container");
     return;
@@ -7449,6 +7616,7 @@ function interactFurniture(h, requestedKey) {
     }
     return;
   }
+  if (h.victim) return;
   state.flags.furnitureOpen = state.flags.furnitureOpen || {}; state.flags.furnitureOpen[h.id] = false;
   if (isDoorSpot(spotOf(h))) toggleDoor(h);
   else {
@@ -7462,6 +7630,10 @@ function interactFurniture(h, requestedKey) {
 function handleInteract(pre) {
   if (state.phase !== "explore" || state.transition) return;
   if (state.activeNpc || state.flags.tut === "open" || (state.reach && !pre)) return;
+  if (state.flags.capturePhase === "bound") {
+    rockCaptivityChair();
+    return;
+  }
   if (state.hiding) { exitHide(false); return; }
   const target = pre || nearestInteractable();
   if (!target) return;
@@ -7522,6 +7694,17 @@ function handleInteract(pre) {
     }
   } else if (target.type === "hotspot") {
     const h = HOTSPOTS.find((x) => x.id === target.id);
+    if (h.finalGateLever) { pullFinalGate(); return; }
+    if (h.storageExit) {
+      if (!state.inventory.storageKey) showMessage("Locked. Search the body for a key.");
+      else if (state.flags.capturePhase === "free") {
+        state.flags.capturePhase = "escaped";
+        closeCaptivityThreat();
+        playClick();
+        startTransition(CAPTIVITY.returnTo);
+      }
+      return;
+    }
     if (h.serviceBell) { armServiceBell(); return; }
     if (h.upstairsTv) { armUpstairsTv(h); return; }
     if (h.lever !== undefined) {
@@ -7626,7 +7809,7 @@ const HELD_ORDER = ["flashlight", "axe", "hands"];
 const HELD_NAMES = { flashlight: "Flashlight", axe: "Axe", hands: "Empty Hands" };
 
 function equip(id) {
-  if (state.hiding) return;
+  if (state.hiding || state.flags.capturePhase === "bound") return;
   if (!state.inventory[id] || state.held === id) return;
   if (state.held === "flashlight") state.flashlightOn = false;
   state.held = id;
@@ -7993,8 +8176,57 @@ function runOpening() {
   at(9500, () => { try { playMusicBox(); } catch (e) {} });
   at(15500, () => { try { playScrape(); } catch (e) {} });
 }
+
+function closeCaptivityThreat() {
+  state.entity.mode = "gone";
+  state.entity.timer = 12;
+  state.entity.closeFor = 0;
+  state.hunterNoise = null;
+  state.distract = null;
+  setFear(0);
+}
+
+function beginCaptivity() {
+  const p = yawObject.position;
+  state.flags.capturePhase = "bound";
+  state.flags.chairMoves = 0;
+  state.reach = null;
+  state.swing = null;
+  closeCaptivityThreat();
+  playHumanStep(p.x + Math.sin(yawObject.rotation.y), p.z + Math.cos(yawObject.rotation.y));
+  playBang();
+  joltCamera(1.25);
+  startTransition(CAPTIVITY.start);
+}
+
+function rockCaptivityChair() {
+  if (!inStorageRoom(yawObject.position.x, yawObject.position.z)) return;
+  state.flags.chairMoves = (state.flags.chairMoves || 0) + 1;
+  playWoodCrack();
+  joltCamera(0.35);
+  if (state.flags.chairMoves < 3) {
+    if (state.flags.chairMoves === 1) {
+      say("Footsteps. He's moving away from the door.", 2300);
+      afterGameplay(() => playHumanStep(1.1, 4.3), 280);
+      afterGameplay(() => playHumanStep(1.7, 6.1, 0.6), 810);
+    }
+    return;
+  }
+  state.flags.capturePhase = "free";
+  say("I'm loose. The person by the wall might have a key.", 3000);
+  saveRun();
+}
 function updateStory(dt) {
   if (state.phase !== "explore" || state.transition || state.hiding) return;
+  const p = yawObject.position;
+  if (inStorageRoom(p.x, p.z)) {
+    if (state.flags.capturePhase === "free") hintOnce("storageExit", "Search the body, then unlock the storage door.");
+    return;
+  }
+  if (!state.flags.capturePhase && state.inventory.johnKey && p.x >= 5 && p.x < 8.1 && p.z >= 5.05 && p.z < 7.1) {
+    beginCaptivity();
+    return;
+  }
   // Preserve the one-time window scare without a switch competing with the exit.
   if (state.flags.powerOn && inApt2(yawObject.position.x, yawObject.position.z) && !state.flags.apt2Light) {
     state.flags.apt2Light = true;
@@ -8016,8 +8248,10 @@ function updateStory(dt) {
 }
 function currentGoal() {
   const f = state.flags, inv = state.inventory, ar = f.arrived || {};
+  if (f.capturePhase === "bound") return "Rock the chair to get loose.";
+  if (f.capturePhase === "free") return "Search the body for a key and unlock the storage door.";
   if (f.finaleWon) return "Return to the elevator.";
-  if (f.finale) return "Find the lamp and use the light to hold it back.";
+  if (f.finale) return "Cross the security gate. Trap the killer on the far side.";
   if (!inv.flashlight) return "It's too dark to go on without a light.";
   if (!inv.staffKey) return "I need a way further into the building.";
   if (!inv.johnKey) return "John's door is locked. His key is somewhere in here.";
@@ -8034,6 +8268,10 @@ function currentGoal() {
 }
 const CLUE_LINES = [
   ["nSep2", "John left me his key, and said a thing was hidden under his bed."],
+  ["tenantStatement", "One tenant heard a dragging boot and three knocks before the attack."],
+  ["maintenanceSlip", "The last blackout was deliberate."],
+  ["elevatorRecord", "Someone from Unit 4 signed out the key for the lower lift."],
+  ["storageNote", "The storage room was used before I woke there. Its spare key leads back to reception."],
   ["johnJournal", "His journal: something walks the halls at night, wearing his coat. The last page is two weeks old."],
   ["nSep25", "In the dark it is fast. In the light it only watches."],
   ["tapeUp", "The lift opens by itself. Something followed him up."],
@@ -8059,6 +8297,7 @@ function focusInventory() {
 }
 function openInventory() {
   if (state.phase !== "explore" && state.phase !== "reading") return;
+  if (state.flags.capturePhase === "bound") return;
   if (state.flags.tut === "open") state.flags.tut = "switch1";
   state.phase = "inventory";
   clearMenuMovement();
@@ -8213,7 +8452,7 @@ document.getElementById("dialogue-exit").addEventListener("click", closeDialogue
 
 const ENTITY_SPAWN_DELAY = 8; // seconds after the hall door opens
 const ENTITY_SPEED_DARK = 1.3; // how fast it creeps when you've only just lost the light
-const ENTITY_SPEED_RUSH = 6.4; // where it ends up if you stay in the dark: far faster than you
+const ENTITY_SPEED_RUSH = 3.65; // above walking speed, below a rested sprint
 const ENTITY_DARK_RAMP = 7; // seconds in the dark to reach full rush
 const ENTITY_SPEED_WATCHING = 0.25;
 const ENTITY_CHASE_SPEED = 3.9; // when it sees you it RUNS: faster than your walk (2.6), slower than your sprint (4.2)
@@ -9065,14 +9304,14 @@ function updateEntity(dt) {
   const e = state.entity;
   entityTension = 0;
   const breaking = state.phase === "breaker";
+  entityGroup.visible = false; // the stalker's body is revealed only in the lower-level encounter
   if ((state.phase !== "explore" && !breaking) || state.flags.tut === "open") return;
+  if (inStorageRoom(yawObject.position.x, yawObject.position.z) || state.flags.finale || state.transition) return;
   if (state.hunterNoise) state.hunterNoise.t = Math.max(0, state.hunterNoise.t - dt);
   if (state.distract) state.distract.t = Math.max(0, state.distract.t - dt);
   if (e.mode === "vanishing") {
     // the lights came on: it flickers, shrinks and is gone
     e.timer -= dt;
-    entityGroup.visible = Math.random() > 0.35 && e.timer > 0;
-    entityGroup.scale.y = Math.max(0.05, e.timer / 0.9);
     setFear(Math.max(0, e.timer / 0.9) * 0.5);
     if (e.timer <= 0) {
       e.mode = "gone";
@@ -9118,10 +9357,7 @@ function updateEntity(dt) {
   // active
   const previousX = e.x, previousZ = e.z;
   if (!breaking && movePastHiding(e, dt, true)) {
-    turnHunterModel(dt, e.facing || 0);
-    entityGroup.visible = true; entityGroup.position.set(e.x, 0, e.z);
-    const pace = dt > 0 ? Math.hypot(e.x - previousX, e.z - previousZ) / dt : 0;
-    animateEntity(dt, pace, 0.2, false, 0, true);
+    e.closeFor = 0;
     setFear(state.hiding ? 0.15 : 0); entityTension = state.hiding ? 0.15 : 0;
     return;
   }
@@ -9251,30 +9487,34 @@ function updateEntity(dt) {
     return;
   }
   const near = Math.max(0, Math.min(1, 1 - (nd - ENTITY_CATCH_DIST) / 6));
-  entityGroup.position.set(e.x, 0, e.z);
   if (inBeam || breaking || awareness.seesPlayer) e.facing = Math.atan2(p.x - e.x, p.z - e.z);
   else if (target && Math.hypot(faceX, faceZ) > 0.02) e.facing = Math.atan2(faceX, faceZ);
   else e.facing = (e.facing || 0) + dt * 0.65;
-  turnHunterModel(dt, e.facing);
-  entityGroup.scale.set(1, 1, 1);
-  entityGroup.visible = true;
-  const pace = dt > 0 ? Math.hypot(e.x - previousX, e.z - previousZ) / dt : 0;
-  const windup = !inBeam && e.running ? Math.max(0, e.react || 0) : 0;
-  animateEntity(dt, dir * pace, near, inBeam, windup, !awareness.seesPlayer);
-  { // its own sounds: heavy steps by distance walked, and a wet rasp, both placed in the room
-    const mv = Math.hypot(e.x - (e.sx === undefined ? e.x : e.sx), e.z - (e.sz === undefined ? e.z : e.sz));
-    e.sx = e.x; e.sz = e.z;
-    if (!inBeam && mv > 0 && mv < 1.5) {
+  { // The footsteps move with the stalker even while the player can't see him.
+    const mv = Math.hypot(e.x - previousX, e.z - previousZ);
+    if (mv > 0 && mv < 1.5) {
       e.stepD = (e.stepD || 0) + mv;
-      if (e.stepD > 0.95) { e.stepD = 0; try { playCreatureStep(e.x, e.z); } catch (x) {} }
+      if (e.stepD > 0.74) { e.stepD = 0; playHumanStep(e.x, e.z); }
     }
     e.rasp = (e.rasp || 0) - dt;
-    if (e.rasp <= 0 && nd < 9 && !state.hiding) { e.rasp = 2.6 + Math.random() * 1.6 - near; try { playCreatureBreath(e.x, e.z, near); } catch (x) {} }
+    if (e.rasp <= 0 && nd < 6 && !state.hiding) {
+      e.rasp = 2.4 + Math.random();
+      playHumanStep(e.x, e.z, 0.5);
+    }
   }
 
-  if (nd < ENTITY_CATCH_DIST && !inBeam && !(e.react > 0.4) && hasLineOfSight(p.x, p.z, e.x, e.z)) {
-    caughtByEntity();
-    return;
+  if (!breaking && !inBeam && nd < 2.3 && !(e.react > 0.4) && hasLineOfSight(p.x, p.z, e.x, e.z)) {
+    if (!(e.closeFor > 0)) {
+      say("He's right here.", 1400);
+      playHumanStep(e.x, e.z, 1.5);
+    }
+    e.closeFor = (e.closeFor || 0) + dt;
+    if (e.closeFor >= 0.9 && nd < ENTITY_CATCH_DIST) {
+      caughtByEntity();
+      return;
+    }
+  } else {
+    e.closeFor = 0;
   }
 
   const fear = near * (inBeam ? 0.6 : 1);
@@ -9419,6 +9659,7 @@ function vanishWatcher(quiet) {
 }
 function updateWatchers(dt) {
   const w = watchers;
+  if (levelOf(yawObject.position.x) < 2) { if (w.cur) vanishWatcher(true); return; }
   if (state.phase !== "explore" || state.flags.tut === "open" || state.flags.finale || state.transition || state.activeNpc) { if (w.cur) vanishWatcher(true); return; }
   const p = yawObject.position, lvl = levelOf(p.x);
   if (w.cur && lvl !== w.lvl) vanishWatcher(true);
@@ -9584,7 +9825,11 @@ function updateScares(dt) {
       if (sc.level !== lvl || state.flags.scares[sc.id]) return;
       if (Math.hypot(p.x - sc.trigger.x, p.z - sc.trigger.z) < sc.trigger.r) {
         state.flags.scares[sc.id] = true;
-        startScare(sc);
+        if (lvl === 2) startScare(sc);
+        else {
+          playHumanStep(sc.at.x, sc.at.z, 1.4);
+          afterGameplay(() => playHumanStep(sc.at.x + 0.35, sc.at.z, 0.9), 330);
+        }
       }
     });
   }
@@ -10184,7 +10429,7 @@ function playCanRoll(x, z) {
   n.connect(bp).connect(g).connect(out); n.start(t + 0.1); n.stop(t + 1.35);
 }
 function throwCan() {
-  if (!(state.cans > 0) || state.hiding || state.reach) return;
+  if (!(state.cans > 0) || state.hiding || state.reach || state.flags.capturePhase === "bound") return;
   state.cans--;
   const p = yawObject.position, yw = yawObject.rotation.y, pt = camera.rotation.x;
   const dx = -Math.sin(yw) * Math.cos(pt), dz = -Math.cos(yw) * Math.cos(pt), dy = Math.sin(pt);
@@ -10688,8 +10933,10 @@ function killLobbyLights() {
 function playFakeout() {
   if (!audioReady()) return;
   const p = yawObject.position, px = p.x, pz = p.z, a = Math.random() * Math.PI * 2;
-  for (let i = 0; i < 5; i++) afterGameplay(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureStep(px + Math.cos(a) * (9 - i * 1.1), pz + Math.sin(a) * (9 - i * 1.1)); } catch (e) {} }, i * 700);
-  afterGameplay(() => { if (state.phase === "explore" && !state.hiding) try { playCreatureBreath(px + Math.cos(a) * 4.2, pz + Math.sin(a) * 4.2, 0.2); } catch (e) {} }, 3700);
+  const step = levelOf(px) < 2 ? playHumanStep : playCreatureStep;
+  for (let i = 0; i < 5; i++) afterGameplay(() => {
+    if (state.phase === "explore" && !state.hiding) step(px + Math.cos(a) * (9 - i * 1.1), pz + Math.sin(a) * (9 - i * 1.1));
+  }, i * 700);
 }
 const EVENT_SCARES = [
   { id: "doorSlam", test: (p) => afterProp("lamp", 9) && state.doorsOpen.apt2 && inApt2(p.x, p.z), run: () => { state.doorsOpen.apt2 = false; doorFastUntil.apt2 = gameplayMs + 1500; playBang(); markScare(); } },
@@ -10964,8 +11211,6 @@ function gameLoop() {
   updateEntryLook(dt);
   updateOpenAnims(dt);
   updateDoorAnims(dt);
-  updateWindowRun(dt);
-  updateBedEyes(dt);
   updateDust(dt);
   updateMusic(dt);
   doorShake = Math.max(0, doorShake - dt);
