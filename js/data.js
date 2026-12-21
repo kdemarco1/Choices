@@ -99,8 +99,10 @@ const ITEMS = [
 const HOTSPOTS = [
   { id: "boards", x: 18.5, y: 3.4, label: "Boards" },
   { id: "elevatorDown", x: 24.5, y: 2.3, label: "Call Elevator", elevatorDown: true },
-  { id: "finaleNote", x: 59.4, y: 16.5, label: "Read Note", paper: { paper: "Maria,\nyou came down anyway.\nit wears the building.\nit wore me for a while.\nit hates the light\nbecause the light\nremembers it.\nkeep looking at it.\n{don't blink}\n- J", sloppy: 0.9, seed: 160 } },
+  { id: "finaleNote", x: 59.4, y: 16.5, label: "Read Note", paper: { paper: "Maria,\nI knew you'd come.\nThe people upstairs\nnever learned to stop\nasking questions.\nYou always did know\nwhen to call my bluff.\nI'm by the work light.\n- J", sloppy: 0.65, seed: 160 } },
   { id: "finaleExit", x: 51.0, y: 16.5, label: "Take Elevator", finaleExit: true },
+  { id: "finaleAxe", x: 51.45, y: 15.5, label: "Take Fire Axe", finaleAxe: true },
+  { id: "finalePhone", x: 52.32, y: 18.56, label: "Check Emergency Phone", finalePhone: true },
   { id: "drawers", x: 2.4, y: 10.35, label: "Search Drawer" },
   { id: "guestLog", x: 3.1, y: 11.15, label: "Read Guest Log" },
   { id: "breaker", x: 53.2, y: 1.9, label: "Flip Breaker" },
@@ -117,7 +119,64 @@ const PROTAGONIST = {
   storyIntro: "John's letters stopped making sense in August. Then they stopped. Three weeks of nothing. So I came to find him.",
 };
 
-const DIALOGUES = {};
+const DIALOGUES = {
+  johnEnding: {
+    start: {
+      speaker: "John",
+      text: "You came because I wrote to you. There's still time to decide what we tell them happened here.",
+      choices: [
+        { label: "Back away" },
+        { label: "Finish John", next: "kill" },
+        { label: "Hear him out", next: "join" },
+      ],
+    },
+    kill: {
+      speaker: "Maria",
+      text: "He's down. If I do this, it's my choice.",
+      choices: [{ label: "Back away" }, { label: "Kill John", finaleOutcome: "kill" }],
+    },
+    join: {
+      speaker: "John",
+      text: "Take my hand. We'll lock the front door together. The next knock can wait.",
+      choices: [{ label: "Back away" }, { label: "Join John", finaleOutcome: "join" }],
+    },
+  },
+  policeEnding: {
+    start: {
+      speaker: "Emergency phone",
+      text: "There's a dial tone. I can still hear John breathing across the room.",
+      choices: [{ label: "Step back" }, { label: "Call the police", finaleOutcome: "police" }],
+    },
+  },
+};
+
+const FINALE_ENDINGS = {
+  kill: {
+    title: "The Last Knock",
+    lines: [
+      "The elevator groans upward. John stays where you left him.",
+      "At reception, you put the axe down. The silence feels heavier without it.",
+      "Outside, dawn has reached the windows. Your hands are still shaking.",
+    ],
+  },
+  police: {
+    title: "The First Siren",
+    lines: [
+      "Dispatch tells you to stay on the line. You tell them his name.",
+      "The sirens reach Hollow House before John gets back to his feet.",
+      "They take him out alive. When they ask what happened, you start with the first knock.",
+    ],
+  },
+  join: {
+    title: "The House Keeps Its Own",
+    lines: [
+      "You take John's hand and help him stand.",
+      "Together, you ride up to reception and turn the sign to CLOSED.",
+      "By morning, there are two sets of footsteps beyond the apartments.",
+      "When someone knocks at the front door, this time you're the one who answers.",
+    ],
+  },
+};
 
 const FRONT_DOOR = {
   id: "frontDoor",

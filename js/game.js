@@ -1060,15 +1060,7 @@ function restoreRun(save) {
   if (state.flags.props?.lobbyDies) state.flags.lobbyDead = true; // finish a light failure that was already triggered
   enterExplore({ x: position.x, z: position.z, yaw: position.yaw });
   camera.rotation.x = position.pitch;
-  if (save.finale) {
-    finale = restoreCreature(save.finale, save.finale.model ? makeJohn() : null);
-    if (finale.mode === "dying") {
-      finale.mode = "won";
-      state.flags.finaleWon = true;
-      if (finale.mesh) finale.mesh.visible = false;
-      buildWorld();
-    }
-  }
+  if (save.finale) restoreFinalEncounter(save.finale);
   husks = save.husks.map((record) => {
     const h = restoreCreature(record, record.data.boss ? makeGrinner() : makeHuskMesh(record.data.v));
     if (typeof record.puddle === "boolean") {
@@ -1397,7 +1389,10 @@ function pollGamepad(dt) {
       yawObject.rotation.y -= lx * 2.6 * state.settings.sens * dt;
       camera.rotation.x = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, camera.rotation.x - ly * 2.0 * state.settings.sens * dt));
     } else padMoveX = padMoveY = 0;
-    if (press[0]) handleInteract();
+    if (press[0]) {
+      if (johnFightActive() && state.held === "axe" && (facesJohn(2.8) || !nearestInteractable())) swingAxe();
+      else handleInteract();
+    }
     if (state.phase !== "explore") return;
     if (press[2]) toggleFlashlight();
     if (press[3]) cycleHeld();
@@ -1407,7 +1402,17 @@ function pollGamepad(dt) {
   } else {
     padMoveX = padMoveY = 0;
     padSprint = padCrouch = false;
-    if (ph === "title" && press[0] && !newGameDialog?.open) {
+    if (ph === "explore" && state.activeNpc) {
+      const choices = [...document.querySelectorAll("#dialogue-choices button:not(:disabled)")];
+      const selected = choices.indexOf(document.activeElement);
+      const up = edge(12), down = edge(13);
+      if (press[1]) closeDialogue();
+      else if (press[0]) choices[Math.max(0, selected)]?.click();
+      else if ((up || down) && choices.length) {
+        const next = selected < 0 ? 0 : (selected + (up ? -1 : 1) + choices.length) % choices.length;
+        choices[next].focus({ focusVisible: true });
+      }
+    } else if (ph === "title" && press[0] && !newGameDialog?.open) {
       (titleContinueButton && (savedRun || runAtTitle) ? titleContinueButton : titleStartButton).click();
     }
     else if (ph === "story" && press[0]) document.getElementById("Story-screen").click();
@@ -1938,6 +1943,7 @@ function updateSwing(dt) {
 }
 // What the blade hits at the bottom of the swing: boards if they're right in front of you.
 function swingImpact() {
+  if (strikeJohn()) return;
   if (hitHusk()) return;
   const p = yawObject.position;
   const boards = HOTSPOTS.find((h) => h.id === "boards");
@@ -3045,6 +3051,7 @@ function addCrimeScenes() {
 function buildWorld() {
   clearFurnitureViews();
   disposeWorld();
+  finaleSet = null;
   upstairsTvScreen = null;
   doorPivots = {};
   entityBlock = [];
@@ -3918,7 +3925,7 @@ function updateMusic(dt) {
   const lvl = levelOf(yawObject.position.x);
   const dark = !state.flags.powerOn || lvl === 2 ? 1 : 0.55;
   updateThreatMusic(dt, tension);
-  if (inStorageRoom(yawObject.position.x, yawObject.position.z)) return; // keep the footsteps and alarm readable
+  if (state.flags.finale || inStorageRoom(yawObject.position.x, yawObject.position.z)) return; // leave room for encounter cues
   // music box notes, sparser when it's quiet and busier as the thing closes in
   musicTimer -= dt;
   if (musicTimer <= 0) {
@@ -4440,7 +4447,35 @@ postFX = initPost();
 
 // The first clear look at the stalker is under the lower-level work light.
 const FINALE = { start: { x: 51.7, y: 16.5, yaw: -Math.PI / 2 }, gateX: 54.85, lamp: { x: 60.5, z: 16.5 }, boss: { x: 62.1, z: 16.5 } };
-let finale = null;
+const JOHN_FIGHT = { hits: 3, playerHits: 3, windup: 0.78, lunge: 0.3, recovery: 1.38, lightStagger: 1.55 };
+let finale = null, finaleSet = null;
+
+function newFinalEncounter() {
+  return {
+    mode: "lurk", t: 0, timer: 0, x: FINALE.boss.x, z: FINALE.boss.z, mesh: null, path: null, repath: 0,
+    hp: JOHN_FIGHT.hits, playerHits: 0, facing: -Math.PI / 2, flashCooldown: 0, strikeLock: 0, gateLeft: 0, gateCooldown: 0, bootTimer: 0,
+  };
+}
+
+function restoreFinalEncounter(record) {
+  const previousWin = ["won", "dying"].includes(record.data.mode);
+  const mode = previousWin ? "downed" : record.data.mode === "arrive" ? "lurk" : record.data.mode;
+  const mesh = record.model || previousWin ? makeJohn() : null;
+  const saved = restoreCreature(record, mesh);
+  finale = { ...newFinalEncounter(), ...saved, mode };
+  if (mode === "lurk" && !Number.isFinite(saved.hp)) {
+    finale.x = FINALE.boss.x;
+    finale.z = FINALE.boss.z;
+  }
+  if (previousWin) {
+    finale.hp = 0;
+    finale.mesh.visible = true;
+    scene.add(finale.mesh);
+    state.flags.johnRevealed = true;
+    delete state.flags.finaleWon;
+  }
+  if (finale.mesh) poseJohn(finale, 0);
+}
 
 function makeJohn() {
   const figure = new THREE.Group(), torso = new THREE.Group(), head = new THREE.Group();
@@ -4498,7 +4533,7 @@ function makeJohn() {
   return figure;
 }
 
-function animateJohn(figure, t, pace, shielding) {
+function animateJohn(figure, t, pace, shielding, mode = "chase", k = 0) {
   const { torso, head, arms, legs } = figure.userData;
   const stride = Math.sin(t * 8.5) * Math.min(0.65, pace * 0.25);
   torso.rotation.x = shielding ? -0.25 : Math.min(0.17, pace * 0.07);
@@ -4508,6 +4543,42 @@ function animateJohn(figure, t, pace, shielding) {
     arm.rotation.x = shielding ? -1.17 - index * 0.17 : (index ? -1 : 1) * stride * 0.73;
     legs[index].rotation.x = (index ? 1 : -1) * stride;
   });
+  torso.rotation.z = 0;
+  figure.rotation.z = 0;
+  if (mode === "windup") {
+    torso.rotation.x = -0.29 * k;
+    arms[1].rotation.x = -2.18 * k;
+    arms[0].rotation.x = -0.65 * k;
+  } else if (mode === "lunge") {
+    torso.rotation.x = 0.49;
+    arms[1].rotation.x = -1.86 + 0.8 * k;
+    arms[0].rotation.x = -1.28;
+  } else if (mode === "recover") {
+    torso.rotation.x = 0.51 * (1 - k);
+    arms[1].rotation.x = -0.75 * (1 - k);
+  } else if (mode === "stagger" && !shielding) {
+    torso.rotation.z = -0.26 * (1 - k);
+    arms[0].rotation.x = -0.95 * (1 - k);
+  } else if (mode === "downed") {
+    torso.position.y = -0.46;
+    torso.rotation.x = 0.44;
+    head.rotation.x = -0.25;
+    legs[0].rotation.x = 1.07;
+    legs[1].rotation.x = -0.83;
+    arms[0].rotation.x = -0.41;
+  } else if (mode === "dead") {
+    figure.rotation.z = 1.52 * k;
+    torso.rotation.x = 0.14 * k;
+  }
+}
+
+function poseJohn(john, pace) {
+  const poseTime = { windup: JOHN_FIGHT.windup, lunge: JOHN_FIGHT.lunge, recover: JOHN_FIGHT.recovery,
+    stagger: john.shielding ? JOHN_FIGHT.lightStagger : 0.6, dead: 0.72 }[john.mode];
+  const progress = poseTime ? THREE.MathUtils.clamp(1 - john.timer / poseTime, 0, 1) : 0;
+  john.mesh.position.set(john.x, 0, john.z);
+  john.mesh.rotation.y = john.facing;
+  animateJohn(john.mesh, john.t, pace, Boolean(john.shielding), john.mode, progress);
 }
 
 function startFinale() {
@@ -4518,7 +4589,7 @@ function startFinale() {
   clearFinaleBoss();
   // the second ride: you turn the key, and the car goes down past the floor you know
   playElevatorRide({ from: "2", to: "B" }, () => {
-    finale = { mode: "arrive", t: 0, x: FINALE.boss.x, z: FINALE.boss.z, path: null, repath: 0, speed: 2.65, mesh: null };
+    finale = newFinalEncounter();
     startTransition(FINALE.start);
   });
 }
@@ -4528,6 +4599,7 @@ function clearFinaleBoss() {
 function clearFinale() {
   clearFinaleBoss();
   finale = null;
+  finaleSet = null;
 }
 function addFinale() {
   const wallC = 0x80706a;
@@ -4541,18 +4613,20 @@ function addFinale() {
     addBox(0.7, 3, 0.7, x, 1.5, z, 0x8a7a70);
     addSolid(x, z, 0.7, 0.7);
   });
-  const won = !!state.flags.finaleWon;
   addBox(0.24, 0.19, 5, FINALE.gateX, 2.78, 16.5, 0x505555);
   [14.1, 18.9].forEach((z) => addBox(0.21, 2.8, 0.16, FINALE.gateX, 1.4, z, 0x4a5051));
-  for (let i = 0; i <= 17; i++) addBox(0.07, won ? 2.57 : 0.35, 0.067, FINALE.gateX, won ? 1.29 : 2.5, 14.19 + i * 0.27, 0x535958);
-  if (won) addSolid(FINALE.gateX, 16.5, 0.22, 5.0);
+  const gate = new THREE.Group();
+  for (let i = 0; i <= 17; i++) gate.add(addBox(0.07, 2.55, 0.067, FINALE.gateX, 1.29, 14.19 + i * 0.27, 0x535958));
+  gate.add(addBox(0.085, 0.10, 4.75, FINALE.gateX, 1.18, 16.5, 0x434747));
+  gate.position.y = finale?.gateLeft > 0 ? 0 : 2.44;
+  worldGroup.add(gate);
   addBox(0.29, 0.27, 0.19, 53.6, 1.15, 15.55, 0x6b3123);
-  addBox(0.20, 0.055, 0.06, 53.6, won ? 1.08 : 1.26, 15.68, 0xc6a364);
+  addBox(0.20, 0.055, 0.06, 53.6, 1.26, 15.68, 0xc6a364);
   const station = new THREE.PointLight(0xeba960, 3.5, 5, 2);
   station.position.set(53.6, 1.95, 15.55);
   worldGroup.add(station);
-  addBox(0.05, 2.3, 1.1, 50.04, 1.15, 16.5, won ? 0xc8d4c0 : 0x2a2c2e);
-  const el = new THREE.PointLight(0xbfd8ff, won ? 1.4 : 0.15, 6, 2);
+  addBox(0.05, 2.3, 1.1, 50.04, 1.15, 16.5, state.flags.finaleOutcome === "kill" ? 0xc8d4c0 : 0x2a2c2e);
+  const el = new THREE.PointLight(0xbfd8ff, 1.2, 6, 2);
   el.position.set(50.8, 2.2, 16.5);
   worldGroup.add(el);
   // a table, a lamp, a note
@@ -4564,145 +4638,293 @@ function addFinale() {
   const lamp = new THREE.PointLight(0xffd4a1, 12, 8, 2);
   lamp.position.set(60.0, 2.25, 16.13);
   worldGroup.add(lamp);
+  const emergency = new THREE.PointLight(0xc52421, 0.1, 10, 2);
+  emergency.position.set(56.2, 2.6, 16.3);
+  worldGroup.add(emergency);
+  addBox(0.72, 0.08, 0.16, 57.0, 2.94, 17.8, 0x6c6757);
+  const aisleLight = new THREE.PointLight(0xd8c5a5, 8, 7, 2);
+  aisleLight.position.set(57.0, 2.72, 17.8);
+  worldGroup.add(aisleLight);
+  const phone = HOTSPOTS.find(h => h.finalePhone);
+  addBox(0.39, 0.49, 0.18, phone.x, 1.22, 18.93, 0x9c3928);
+  addBox(0.12, 0.35, 0.13, phone.x - 0.105, 1.22, 18.81, 0x1d1b19);
+  addBox(0.085, 0.025, 0.025, phone.x + 0.08, 1.34, 18.82, 0xf2b67a);
+  const phoneLight = new THREE.PointLight(0xffcf89, 2.1, 3, 2);
+  phoneLight.position.set(phone.x, 1.8, 18.62);
+  worldGroup.add(phoneLight);
+  if (!state.inventory.axe) {
+    const axe = HOTSPOTS.find(h => h.finaleAxe);
+    addBox(0.50, 0.58, 0.38, axe.x, 0.29, axe.y, 0x504637);
+    addAxeModel(axe.x, 0.64, axe.y);
+  }
+  bloodSpillTexture ||= makeBloodSpill();
+  const stain = new THREE.Mesh(new THREE.PlaneGeometry(1.65, 1.22),
+    new THREE.MeshStandardMaterial({ map: bloodSpillTexture, transparent: true, opacity: 0, depthWrite: false }));
+  stain.rotation.x = -Math.PI / 2;
+  stain.visible = false;
+  stain.userData.noShadow = true;
+  worldGroup.add(stain);
+  finaleSet = { gate, lamp, emergency, stain };
 }
 function pullFinalGate() {
-  if (state.flags.finaleWon) return;
-  if (finale?.mode !== "chase") {
-    showMessage("Someone's across the gate. Get a look, then come back to the lever.");
+  if (!johnFightActive()) {
+    showMessage("The gate can buy me time during the chase.");
+    return;
+  }
+  if (finale.gateLeft > 0 || finale.gateCooldown > 0) {
+    showMessage("The gate is resetting.");
     return;
   }
   if (finale.x < FINALE.gateX + 0.36 || yawObject.position.x >= FINALE.gateX - 0.32) {
     showMessage("Get back across the gate while he's on the far side.");
     return;
   }
-  finale.mode = "won";
-  state.flags.finaleWon = true;
+  finale.gateLeft = 4.5;
+  finale.gateCooldown = 7;
+  finale.path = null;
   playBang();
-  buildWorld();
-  showMessage("John is trapped. Get back to the elevator.");
+  say("The gate won't hold. Get ready.", 2000);
 }
-function updateFinale(dt) {
-  if (!finale || state.phase !== "explore" || state.transition) return;
-  const p = yawObject.position;
-  finale.t += dt;
-  if (finale.mode === "arrive") {
-    finale.mode = "lurk";
-    finale.t = 0;
+
+function johnFightActive() {
+  return state.flags.finale && ["chase", "windup", "lunge", "recover", "stagger"].includes(finale?.mode);
+}
+
+function facesJohn(range) {
+  if (!finale) return false;
+  const p = yawObject.position, yaw = yawObject.rotation.y;
+  const dx = finale.x - p.x, dz = finale.z - p.z, distance = Math.hypot(dx, dz);
+  return distance <= range && (-Math.sin(yaw) * dx - Math.cos(yaw) * dz) > distance * 0.42 &&
+    hasLineOfSight(p.x, p.z, finale.x, finale.z);
+}
+
+function strikeJohn() {
+  if (!johnFightActive() || !facesJohn(2.17)) return false;
+  if (finale.strikeLock > 0) return true;
+  if (finale.mode !== "recover" && finale.mode !== "stagger") {
+    playClick();
+    showMessage("Wait for him to miss, or catch him in the beam.");
+    return true;
+  }
+  finale.hp -= 1;
+  finale.strikeLock = 0.78;
+  finale.shielding = false;
+  playSplat();
+  joltCamera(0.34);
+  if (finale.hp === 0) {
+    finale.mode = "downed";
+    finale.timer = 0;
+    finale.gateLeft = 0;
+    say("He's down. The emergency phone is beside the elevator.", 3900);
+    poseJohn(finale, 0);
+    saveRun();
+  } else {
+    finale.mode = "stagger";
+    finale.timer = 0.6;
+    say("He staggers.", 1100);
+  }
+  return true;
+}
+
+function finaleCellFree(c, r) {
+  if (c < 50 || c > 62 || r < 14 || r > 18 || (finale?.gateLeft > 0 && c === Math.floor(FINALE.gateX))) return false;
+  return canStand(c + 0.5, r + 0.5);
+}
+
+function chaseWithJohn(john, p, dt) {
+  let tx = p.x, tz = p.z;
+  if (hasLineOfSight(john.x, john.z, p.x, p.z)) {
+    john.path = null;
+  } else {
+    john.repath -= dt;
+    if (john.repath <= 0) {
+      john.path = entityPath(john.x, john.z, p.x, p.z, finaleCellFree);
+      john.repath = 0.22;
+    }
+    if (john.path?.length > 1) {
+      tx = john.path[1][0] + 0.5;
+      tz = john.path[1][1] + 0.5;
+    }
+  }
+  const dx = tx - john.x, dz = tz - john.z, distance = Math.hypot(dx, dz);
+  if (distance < 0.02) return;
+  const step = Math.min(distance, (3.34 + (JOHN_FIGHT.hits - john.hp) * 0.10) * dt);
+  john.facing = Math.atan2(dx, dz);
+  entityStep(john, dx / distance * step, dz / distance * step);
+}
+
+function johnHitsPlayer(john) {
+  john.attackHit = true;
+  john.playerHits += 1;
+  joltCamera(0.9);
+  playBang();
+  if (john.playerHits >= JOHN_FIGHT.playerHits) {
+    clearFinaleBoss();
+    finale = newFinalEncounter();
+    stamina = Math.max(stamina, 0.75);
+    exhausted = false;
+    clearMenuMovement();
+    state.swing = null;
+    say("The lift. I can still get back up.", 1900);
+    startTransition(FINALE.start);
     return;
   }
-  if (finale.mode === "lurk") {
+  say(john.playerHits === 1 ? "Get clear when he draws back." : "One more rush and I'm done.", 1700);
+}
+
+function updateFinale(dt) {
+  if (!finale || state.phase !== "explore" || state.transition) return;
+  const p = yawObject.position, john = finale;
+  john.t += dt;
+  john.timer = Math.max(0, john.timer - dt);
+  john.gateLeft = Math.max(0, john.gateLeft - dt);
+  john.gateCooldown = Math.max(0, john.gateCooldown - dt);
+  if (finaleSet) {
+    const blend = Math.min(1, dt * 6);
+    const danger = johnFightActive();
+    finaleSet.gate.position.y += ((john.gateLeft > 0 ? 0 : 2.44) - finaleSet.gate.position.y) * blend;
+    finaleSet.lamp.intensity += ((danger ? 6 : 12) - finaleSet.lamp.intensity) * blend;
+    finaleSet.emergency.intensity += ((danger ? 7.5 : 0.1) - finaleSet.emergency.intensity) * blend;
+  }
+  if (john.mode === "lurk") {
     if (Math.hypot(p.x - FINALE.lamp.x, p.z - FINALE.lamp.z) < 4.6) {
-      if (!finale.mesh) {
-        finale.mesh = makeJohn();
-        scene.add(finale.mesh);
+      if (!john.mesh) {
+        john.mesh = makeJohn();
+        scene.add(john.mesh);
       }
-      finale.x = FINALE.boss.x; finale.z = FINALE.boss.z; finale.path = null;
-      finale.mesh.position.set(finale.x, 0, finale.z);
-      finale.mesh.rotation.y = Math.atan2(p.x - finale.x, p.z - finale.z);
-      finale.mesh.visible = true;
-      finale.mode = "chase";
-      finale.speed = 2.65;
+      john.mesh.visible = true;
+      john.facing = Math.atan2(p.x - john.x, p.z - john.z);
+      john.mode = "chase";
+      poseJohn(john, 0);
+      say(state.flags.johnRevealed ? "He's coming again." : "John? It was you.", 2000);
       state.flags.johnRevealed = true;
-      say("John? It was you.", 2700);
       afterGameplay(() => {
-        if (state.flags.finaleWon) return;
-        say("Get back across the gate. Pull the lever.", 2900);
-      }, 3000);
+        if (finale !== john || !johnFightActive()) return;
+        say(state.inventory.axe ? "Dodge his rush. Swing while he's recovering." : "There's a fire axe by the elevator.", 3100);
+      }, 1900);
       playSting();
     }
     return;
   }
-  const m = finale.mesh;
-  if (finale.mode === "won") {
-    if (m?.visible) animateJohn(m, finale.t, 0, false);
+  if (!johnFightActive()) {
+    if (john.mesh) poseJohn(john, 0);
+    if (john.mode === "dead" && finaleSet) {
+      const stain = finaleSet.stain;
+      stain.position.set(john.x + 0.35, 0.019, john.z);
+      stain.material.opacity = Math.min(0.8, 0.8 * (1 - john.timer / 0.72));
+      stain.visible = true;
+    }
     return;
   }
-  if (finale.mode !== "chase") return;
-  const dx = p.x - finale.x, dz = p.z - finale.z, d = Math.hypot(dx, dz);
-  const lit = entityInBeam(finale);
-  finale.speed = Math.min(3.3, finale.speed + dt * 0.03);
-  m.rotation.y = Math.atan2(dx, dz);
-  if (!lit) {
-    finale.repath -= dt;
-    if (finale.repath <= 0 || !finale.path) { finale.path = entityPath(finale.x, finale.z, p.x, p.z); finale.repath = 0.25; }
-    let tx = p.x, tz = p.z;
-    if (finale.path && finale.path.length > 1) {
-      tx = finale.path[1][0] + 0.5; tz = finale.path[1][1] + 0.5;
-      if (finale.path.length === 2 && d < 1.2 && hasLineOfSight(finale.x, finale.z, p.x, p.z)) { tx = p.x; tz = p.z; }
+
+  const x0 = john.x, z0 = john.z;
+  const dx = p.x - john.x, dz = p.z - john.z, distance = Math.hypot(dx, dz);
+  john.flashCooldown = Math.max(0, john.flashCooldown - dt);
+  john.strikeLock = Math.max(0, john.strikeLock - dt);
+  if ((john.mode === "windup" || john.mode === "chase") && john.flashCooldown === 0 && entityInBeam(john)) {
+    john.mode = "stagger";
+    john.timer = JOHN_FIGHT.lightStagger;
+    john.flashCooldown = 3.5;
+    john.shielding = true;
+    say("The light made him flinch.", 1200);
+    playHumanStep(john.x, john.z, 1.2);
+  } else if (john.mode === "chase") {
+    if (distance < 2.08 && hasLineOfSight(john.x, john.z, p.x, p.z)) {
+      john.mode = "windup";
+      john.timer = JOHN_FIGHT.windup;
+      john.facing = Math.atan2(dx, dz);
+      john.attackHit = false;
+      playHumanStep(john.x, john.z, 1.55);
+    } else chaseWithJohn(john, p, dt);
+  } else if (john.mode === "windup" && john.timer === 0) {
+    john.mode = "lunge";
+    john.timer = JOHN_FIGHT.lunge;
+    playHumanStep(john.x, john.z, 1.8);
+  } else if (john.mode === "lunge") {
+    const fx = Math.sin(john.facing), fz = Math.cos(john.facing);
+    const travel = 5.6 * dt;
+    const steps = Math.max(1, Math.ceil(travel / 0.12));
+    for (let i = 0; i < steps; i++) entityStep(john, fx * travel / steps, fz * travel / steps);
+    const reachX = p.x - john.x, reachZ = p.z - john.z;
+    if (!john.attackHit && Math.hypot(reachX, reachZ) < 0.91 && reachX * fx + reachZ * fz > -0.28 &&
+        hasLineOfSight(john.x, john.z, p.x, p.z)) johnHitsPlayer(john);
+    if (finale !== john) return;
+    if (john.timer === 0) {
+      john.mode = "recover";
+      john.timer = JOHN_FIGHT.recovery;
     }
-    const mx = tx - finale.x, mz = tz - finale.z, md = Math.hypot(mx, mz);
-    if (md > 0.02) {
-      const s = Math.min(finale.speed * dt, md);
-      entityStep(finale, (mx / md) * s, (mz / md) * s);
-    }
-    m.position.set(finale.x, 0, finale.z);
-  } else {
-    m.position.set(finale.x + (Math.random() - 0.5) * 0.03, 0, finale.z + (Math.random() - 0.5) * 0.03);
+  } else if ((john.mode === "recover" || john.mode === "stagger") && john.timer === 0) {
+    john.mode = "chase";
+    john.shielding = false;
+    john.repath = 0;
   }
-  animateJohn(m, finale.t, lit ? 0 : finale.speed, lit);
-  finale.bootTimer = (finale.bootTimer || 0) - dt;
-  if (!lit && finale.bootTimer <= 0) {
-    finale.bootTimer = 0.35;
-    playHumanStep(finale.x, finale.z);
+
+  const pace = dt > 0 ? Math.hypot(john.x - x0, john.z - z0) / dt : 0;
+  poseJohn(john, pace);
+  john.bootTimer = Math.max(0, john.bootTimer - dt);
+  if (john.mode === "chase" && pace > 0.8 && john.bootTimer === 0) {
+    john.bootTimer = 0.29;
+    playHumanStep(john.x, john.z, 1.25);
   }
-  const near = Math.max(0, 1 - d / 8);
+  const near = Math.max(0, 1 - distance / 8);
   entityTension = Math.max(entityTension, near);
-  const v = document.getElementById("fear-vignette");
-  setFear(Math.max(parseFloat(v.style.opacity) || 0, near * 0.8));
-  if (!lit && d < 1.0) {
-    // caught: back to the elevator, and it goes back to waiting
-    playSting();
-    m.visible = false;
-    finale.mode = "lurk";
-    startTransition(FINALE.start);
+  setFear(Math.max(near * 0.54, john.playerHits * 0.17));
+}
+
+function resolveFinaleChoice(outcome) {
+  if (finale?.mode !== "downed" || !Object.hasOwn(FINALE_ENDINGS, outcome)) return;
+  state.activeNpc = null;
+  document.getElementById("dialogue-overlay").classList.add("hidden");
+  state.flags.finaleOutcome = outcome;
+  if (outcome === "kill") {
+    finale.mode = "dead";
+    finale.timer = 0.72;
+    playSplat();
+    setFear(0.28);
+    showMessage("Take the elevator back up.");
+    renderer.domElement.requestPointerLock();
+    saveRun();
+  } else {
+    startEnding(outcome);
   }
 }
-function startEnding() {
+
+function startEnding(outcome) {
+  const ending = FINALE_ENDINGS[outcome];
+  if (!ending || state.phase === "ending") return;
   clearRunSave();
   state.phase = "ending";
   keys.clear();
   setFear(0);
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
   const ov = document.getElementById("ending-overlay");
-  // two endings: how much of John's story you pieced together decides which one you get
-  const STORY_IDS = ["nSep2", "nSep25", "johnJournal", "note5", "mazeNote0", "mazeNote1", "nestNote",
+  const storyIds = ["nSep2", "nSep25", "johnJournal", "note5", "mazeNote0", "mazeNote1", "nestNote",
     "tenantStatement", "maintenanceSlip", "elevatorRecord", "storageNote"];
-  const found = STORY_IDS.filter((id) => state.inventory[id]).length;
-  const knowsAll = found >= 4 && state.inventory.nestNote;
-  const lines = knowsAll
-    ? [
-        "The elevator carries you up through the dark.",
-        "John calls your name from behind the steel gate. You have heard that voice through a dozen doors tonight.",
-        "On the reception desk you lay out the evidence, one piece at a time.",
-        state.inventory.jPhoto ? "His photograph goes beside the statements. You take the names with you." : "The people upstairs left names. You take those names with you.",
-        "Outside, the street is turning grey. You go to find help.",
-      ]
-    : [
-        "The elevator carries you up through the dark.",
-        "The lobby is quiet. The front door stands open to the street.",
-        "You came looking for John. Now you know whose footsteps were outside every door.",
-        "Above you the elevator cable goes quiet.",
-        "You walk out. You do not look back.",
-      ];
+  const found = storyIds.filter((id) => state.inventory[id]).length;
+  const lines = [...ending.lines];
+  if (outcome === "police" && found >= 4) lines.push("At reception, you give them the names and the evidence you found.");
   const box = document.getElementById("ending-lines");
-  box.innerHTML = "";
-  document.getElementById("ending-title").classList.add("hidden");
+  box.replaceChildren();
+  const title = document.getElementById("ending-title");
+  title.textContent = ending.title;
+  title.classList.add("hidden");
   document.getElementById("ending-stats").textContent = "";
   document.getElementById("ending-return").classList.add("hidden");
   ov.classList.remove("hidden");
-  lines.forEach((t, i) => {
+  lines.forEach((text, i) => {
     setTimeout(() => {
-      const p = document.createElement("p");
-      p.textContent = t;
-      box.appendChild(p);
-    }, 800 + i * 3200);
+      if (state.phase !== "ending") return;
+      const line = document.createElement("p");
+      line.textContent = text;
+      box.appendChild(line);
+    }, 600 + i * 2650);
   });
   setTimeout(() => {
-    document.getElementById("ending-title").classList.remove("hidden");
-    const kills = state.flags.huskKills || 0;
-    document.getElementById("ending-stats").textContent = "Pages found: " + found + " / " + STORY_IDS.length + "   Husks destroyed: " + kills;
+    if (state.phase !== "ending") return;
+    title.classList.remove("hidden");
+    document.getElementById("ending-stats").textContent = "Clues found " + found + " / " + storyIds.length;
     document.getElementById("ending-return").classList.remove("hidden");
-  }, 800 + lines.length * 3200 + 1200);
+  }, 600 + lines.length * 2650);
 }
 const endingReturnBtn = document.getElementById("ending-return");
 if (endingReturnBtn) endingReturnBtn.addEventListener("click", () => {
@@ -6632,6 +6854,7 @@ function isWall(x, y) {
   const door = doorAtCell(col, row);
   if (door) return !isDoorOpen(door);
   if (BLOCKED_CELLS.some(([bc, br]) => bc === col && br === row)) return true;
+  if (state.flags.finale && finale?.gateLeft > 0 && Math.abs(x - FINALE.gateX) < 0.16 && y >= 14 && y < 19) return true;
   if (!state.flags.gateOpen && col === CELLAR.gate.c && row === CELLAR.gate.r) return true;
   for (const s of solids) if (x > s.minX && x < s.maxX && y > s.minZ && y < s.maxZ) return true;
   return MAP[row][col] !== 0;
@@ -7239,6 +7462,7 @@ document.addEventListener("pointerlockchange", onPointerLockChange);
 document.addEventListener("mousemove", onMouseMove);
 document.addEventListener("mousedown", (e) => {
   if (state.phase !== "explore" || e.button !== 0 || document.pointerLockElement !== renderer.domElement) return;
+  if (johnFightActive() && state.held === "axe") { swingAxe(); return; }
   const t = state.phase === "explore" && !state.activeNpc && !state.transition ? nearestInteractable() : null;
   if (t && t.label) handleInteract();
   else swingAxe();
@@ -7326,6 +7550,13 @@ function nearestInteractable() {
   const px = yawObject.position.x;
   const py = yawObject.position.z; // grid "y" is world Z
   const inStorage = inStorageRoom(px, py);
+  if (finale?.mode === "downed") {
+    const phone = HOTSPOTS.find((h) => h.finalePhone);
+    if (Math.hypot(px - phone.x, py - phone.y) < 1.25 && camera.rotation.x > -0.26) {
+      return { type: "hotspot", id: phone.id, label: "Call the Police" };
+    }
+    if (facesJohn(1.65)) return { type: "finaleJohn", label: "Confront John" };
+  }
   let closest = null;
   let closestDist = INTERACT_DIST;
   let searchedTarget = null, searchedDist = 1.4;
@@ -7402,8 +7633,11 @@ function nearestInteractable() {
         label = storageExitIsClear() ? "Unlock Door and Escape" : "Listen at the Door";
       }
       if (h.storageAlarm && state.flags.storagePatrol?.ringIn > 0) label = "Alarm Is Winding Down";
-      if (h.finalGateLever && state.flags.finaleWon) label = "";
-      if (h.finaleExit) label = state.flags.finaleWon ? h.label : "";
+      if (h.finalGateLever && ["downed", "dead"].includes(finale?.mode)) label = "";
+      if (h.finaleExit) label = state.flags.finaleOutcome === "kill" ? h.label : "";
+      if (h.finaleAxe && state.inventory.axe) label = "";
+      if (h.finalePhone && finale?.mode === "downed") label = "Call the Police";
+      if (h.id === "finaleNote" && johnFightActive()) label = "";
       // A hotspot with no prompt (already searched, used, pulled, or not ready) must not hide a door or a locker
       // that is nearby. The boards are the one silent hotspot that still has to work, and only when no door is in reach.
       if (label === "" && !(h.id === "boards" && !doorTarget)) return;
@@ -7670,6 +7904,10 @@ function handleInteract(pre) {
   if (state.hiding) { exitHide(false); return; }
   const target = pre || nearestInteractable();
   if (!target) return;
+  if (target.type === "finaleJohn") {
+    if (finale?.mode === "downed" && facesJohn(1.65)) openDialogue("johnEnding");
+    return;
+  }
   if (!pre && !(target.type === "fixture" && target.id === "elevator")) {
     const rf = reachFor(target);
     if (rf && rf.low) { startReach({ ...rf, cb: () => handleInteract(target) }); return; }
@@ -7728,6 +7966,22 @@ function handleInteract(pre) {
   } else if (target.type === "hotspot") {
     const h = HOTSPOTS.find((x) => x.id === target.id);
     if (h.finalGateLever) { pullFinalGate(); return; }
+    if (h.finaleAxe) {
+      if (!state.inventory.axe) {
+        state.inventory.axe = true;
+        equip("axe");
+        showPickup("Fire Axe");
+        buildWorld();
+        saveRun();
+      }
+      return;
+    }
+    if (h.finalePhone) {
+      if (finale?.mode === "downed") openDialogue("policeEnding");
+      else if (state.flags.finaleOutcome === "kill") showMessage("The elevator is ready.");
+      else showMessage("There's a dial tone. I need to stop John first.");
+      return;
+    }
     if (h.storageAlarm) { armStorageAlarm(); return; }
     if (h.storageExit) {
       if (!state.inventory.storageKey) showMessage("Locked. Search the body for a key.");
@@ -7788,7 +8042,7 @@ function handleInteract(pre) {
       playDoorCreak(DOORS.find((dr) => dr.id === h.exit));
       startTransition(pt.back);
     } else if (h.finaleExit) {
-      if (state.flags.finaleWon) startEnding();
+      if (state.flags.finaleOutcome === "kill") startEnding("kill");
     } else if (h.elevatorDown) {
       if (state.inventory.elevKey) startFinale(); // the second ride
       else {
@@ -8391,8 +8645,11 @@ function currentGoal() {
   if (f.capturePhase === "free") return inv.storageKey
     ? "Hide or use the wind-up alarm. Unlock the door once his footsteps move away."
     : "Search the body for the key. Use the locker or alarm when the footsteps return.";
-  if (f.finaleWon) return "Return to the elevator.";
-  if (f.finale) return "Cross the security gate. Trap the killer on the far side.";
+  if (f.finaleOutcome === "kill") return "Return to the elevator.";
+  if (f.finale && finale?.mode === "downed") return "Call the police from the emergency phone or confront John.";
+  if (f.finale && !inv.axe) return "Take the fire axe by the elevator.";
+  if (f.finale && johnFightActive()) return "Dodge John's rush, then swing while he recovers. The flashlight can interrupt him.";
+  if (f.finale) return "Follow the sound toward the work light.";
   if (!inv.flashlight) return "It's too dark to go on without a light.";
   if (!inv.staffKey) return "I need a way further into the building.";
   if (!inv.johnKey) return "John's door is locked. His key is somewhere in here.";
@@ -8569,9 +8826,14 @@ function renderDialogue() {
     btn.addEventListener("click", () => chooseDialogueOption(choice));
     choicesEl.appendChild(btn);
   });
+  choicesEl.firstElementChild?.focus();
 }
 
 function chooseDialogueOption(choice) {
+  if (choice.finaleOutcome) {
+    resolveFinaleChoice(choice.finaleOutcome);
+    return;
+  }
   if (choice.setFlags) {
     state.flags = { ...state.flags, ...choice.setFlags };
   }
@@ -8924,7 +9186,7 @@ function cellFree(c, r) {
 }
 
 // Returns the list of cells from (sx,sz) to (gx,gz), or null if it can't get there (closed doors, etc.).
-function entityPath(sx, sz, gx, gz) {
+function entityPath(sx, sz, gx, gz, freeCell = cellFree) {
   const sc = Math.floor(sx);
   const sr = Math.floor(sz);
   const gc = Math.floor(gx);
@@ -8950,10 +9212,9 @@ function entityPath(sx, sz, gx, gz) {
       const nr = r + dr;
       const k2 = key(nc, nr);
       if (prev.has(k2)) continue;
-      if (dc && dr && (!cellFree(c + dc, r) || !cellFree(c, r + dr))) continue; // no squeezing through wall corners
+      if (dc && dr && (!freeCell(c + dc, r) || !freeCell(c, r + dr))) continue; // no squeezing through wall corners
       const isGoal = nc === gc && nr === gr;
-      if (!isGoal && !cellFree(nc, nr)) continue;
-      if (dc && dr && !(cellFree(c + dc, r) && cellFree(c, r + dr))) continue; // no cutting corners
+      if (!isGoal && !freeCell(nc, nr)) continue;
       prev.set(k2, [c, r]);
       queue.push([nc, nr]);
     }
