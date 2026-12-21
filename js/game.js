@@ -9710,6 +9710,66 @@ function buildIntercom(line) {
   const lamp = addBox(0.05, 0.037, 0.024, line.x - 0.08, 1.39, face, 0xaeb48a);
   lamp.material.emissive.setHex(0x353c20);
   intercomLamps.set(line.id, lamp.material);
+  const door = DOORS.find(item => item.id === line.room);
+  const spill = new THREE.Mesh(new THREE.PlaneGeometry(1.22, 1.42), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false,
+    uniforms: {
+      north: { value: inward < 0 ? 1 : 0 }, boots: { value: new THREE.Vector2(-0.14, 0.14) },
+      obstruction: { value: 0 }, brightness: { value: 1 },
+    },
+    vertexShader: `
+      varying vec2 floorUV;
+      void main() {
+        floorUV = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 floorUV;
+      uniform vec2 boots;
+      uniform float north, obstruction, brightness;
+      void main() {
+        float depth = mix(1.0 - floorUV.y, floorUV.y, north);
+        float across = (floorUV.x - 0.5) * 1.22;
+        float spread = 1.0 + 0.32 * depth;
+        float edge = 1.0 - smoothstep(0.39, 0.44 + 0.06 * depth, abs(across) / spread);
+        float distanceToBoot = min(abs(across - boots.x * spread), abs(across - boots.y * spread));
+        float penumbra = 1.0 - smoothstep(0.04, 0.087 + 0.11 * depth, distanceToBoot);
+        float spill = edge * pow(1.0 - depth, 2.3) * (1.0 - obstruction * penumbra);
+        gl_FragColor = vec4(vec3(0.65, 0.45, 0.23), brightness * spill * (0.4 + 0.38 * exp(-depth * 18.0)));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  }));
+  spill.rotation.x = -Math.PI / 2;
+  spill.position.set(door.x, 0.023, door.y + inward * 0.73);
+  spill.userData.disposeMaterial = true;
+  spill.userData.noShadow = true;
+  worldGroup.add(spill);
+  doorPivots[door.id].userData.threshold = { spill, x: null, z: null, stride: 0 };
+}
+
+function animateThresholds(dt) {
+  if (levelOf(yawObject.position.x) !== 1) return;
+  const john = state.entity, call = state.flags.lineCall;
+  for (const line of INTERCOMS) {
+    const pivot = doorPivots[line.room], view = pivot?.userData.threshold;
+    if (!view) continue;
+    const u = view.spill.material.uniforms;
+    u.brightness.value = THREE.MathUtils.clamp(1 - Math.abs(pivot.rotation.y) / 1.42, 0, 1);
+    const inHall = john.mode === "active" && john.level === 1 && john.z >= 5 && john.z < 8;
+    if (inHall) {
+      if (view.x !== null) view.stride += Math.min(0.4, Math.hypot(john.x-view.x, john.z-view.z)) * 7.8;
+      view.x = john.x;
+      view.z = john.z;
+      const pressing = call?.receiver === line.id && call.phase === "inspect";
+      const sway = pressing ? 0.028 * Math.sin(Math.PI * Math.min(1,call.hold / 3.13)) : 0.045 * Math.sin(view.stride);
+      const center = (john.x - view.spill.position.x) * 0.87;
+      u.boots.value.set(center - 0.145 + sway, center + 0.145 - sway * 0.6);
+    } else view.x = null;
+    const distance = inHall ? Math.abs(john.z - pivot.position.z) : 3;
+    const shade = 1 - THREE.MathUtils.smoothstep(distance, 1.1, 2.8);
+    u.obstruction.value = THREE.MathUtils.lerp(u.obstruction.value, shade, 1 - Math.exp(-12 * dt));
+  }
 }
 
 function atIntercom(line) {
@@ -9763,7 +9823,13 @@ function updateIntercom(dt) {
       }
       for (const start of [0.35, 2.45]) {
         const progress = (call.hold - start) / 0.68;
-        if (progress >= 0 && progress < 1 && !isDoorOpen(door)) angle = 0.66 * Math.sin(Math.PI * progress);
+        if (progress >= 0 && progress < 1 && !isDoorOpen(door)) {
+          const second = start > 2;
+          const press = THREE.MathUtils.smoothstep(progress, 0, second ? 0.32 : 0.50);
+          const release = THREE.MathUtils.smoothstep(progress, second ? 0.69 : 0.57, 0.90);
+          const rebound = Math.sin(Math.PI * THREE.MathUtils.smoothstep(progress, 0.87, 1));
+          angle = (second ? 0.72 : 0.48) * press * (1 - release) - 0.043 * rebound;
+        }
         if (lastHold < start && call.hold >= start) {
           if (!isDoorOpen(door)) playCanHit(door.x, door.y, 0.23);
           else playHumanStep(door.x, door.y, 0.8);
@@ -11928,6 +11994,7 @@ function gameLoop() {
   updateThrown(dt);
   applyTension(entityTension);
   updateDoorAnimation(dt);
+  animateThresholds(dt);
   updateFluorescents(dt);
   updateF2Lights(dt);
   syncAmbient();
