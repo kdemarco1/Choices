@@ -937,7 +937,9 @@ function syncMenuState() {
   document.body.classList.toggle("game-menu-open", !canAdvanceWorld());
   syncGameAudio();
 }
+let doorPress = null;
 function clearMenuMovement() {
+  doorPress = null;
   keys.clear();
   moveVX = moveVZ = padMoveX = padMoveY = 0;
   padSprint = padCrouch = false;
@@ -1108,6 +1110,7 @@ window.addEventListener("pagehide", saveRun);
 document.addEventListener("visibilitychange", saveOnPageHide);
 
 function resetRun() {
+  doorPress = null;
   gameplayMs = 0;
   gameplayTimers.length = 0;
   state.hideExitGrace = 0;
@@ -1372,7 +1375,7 @@ function padButtonEdge(i) {
 function pollGamepad(dt) {
   let gp = null;
   try { gp = (navigator.getGamepads && navigator.getGamepads()[0]) || null; } catch (e) {}
-  if (!gp) { padMoveX = padMoveY = 0; padSprint = padCrouch = false; return; }
+  if (!gp) { if (doorPress?.input === "pad") doorPress = null; padMoveX = padMoveY = 0; padSprint = padCrouch = false; return; }
   const dz = (v) => (Math.abs(v) < 0.18 ? 0 : (v - Math.sign(v) * 0.18) / 0.82);
   const b = (i) => !!(gp.buttons[i] && gp.buttons[i].pressed);
   const edge = (i) => { const now = b(i); const was = !!padPrev[i]; padPrev[i] = now; return now && !was; };
@@ -1391,8 +1394,9 @@ function pollGamepad(dt) {
     } else padMoveX = padMoveY = 0;
     if (press[0]) {
       if (johnFightActive() && state.held === "axe" && (facesJohn(2.8) || !nearestInteractable())) swingAxe();
-      else handleInteract();
+      else beginDoorPress("pad");
     }
+    if (!b(0)) endDoorPress("pad");
     if (state.phase !== "explore") return;
     if (press[2]) toggleFlashlight();
     if (press[3]) cycleHeld();
@@ -6135,6 +6139,7 @@ function addLevels() {
   // staff room (west end of the hallway): shelf, mop bucket, breaker panel
   if (yawObject.position.x < 21) addStaffRoom();
   if (levelOf(yawObject.position.x) === 1) addFloor2();
+  buildTenantRescue();
   if (yawObject.position.x >= 46 && yawObject.position.z > 13.5) addFinale();
   // faint bulbs so each level isn't a void (only built for the level you're on)
   const px = yawObject.position.x;
@@ -6974,17 +6979,29 @@ function checkJohnRoom() {
 const doorVel = {};
 var doorFastUntil = {}; // a door that is slammed shut swings fast, once
 function updateDoorAnimation(dt) {
+  if (doorPress && !validDoorPress()) doorPress = null;
+  if (doorPress) {
+    doorPress.time += dt;
+    const forward = keys.has("w") || keys.has("arrowup") || padMoveY > 0.55;
+    if (doorPress.time >= 0.25 && forward && !doorPress.forward) {
+      const target = doorPress.target;
+      doorPress = null;
+      handleInteract(target);
+    } else doorPress.forward = forward;
+  }
   doorList().forEach((door) => {
     const pivot = doorPivots[door.id];
     if (!pivot) return;
-    const target = isDoorOpen(door) ? (door.openAngle !== undefined ? door.openAngle : DOOR_OPEN_ANGLE) : 0;
+    const fullAngle = door.openAngle ?? DOOR_OPEN_ANGLE;
+    const peeking = doorPress?.target.id === door.id && doorPress.time >= 0.25;
+    const target = isDoorOpen(door) ? fullAngle : peeking ? fullAngle * 0.46 : 0;
     const frameYaw = door.frameYaw || 0;
     let cur = pivot.rotation.y - frameYaw, v = doorVel[door.id] || 0;
     if (Math.abs(target - cur) < 0.002 && Math.abs(v) < 0.02) { pivot.rotation.y = frameYaw + target; doorVel[door.id] = 0; return; }
     // critically damped: the leaf is slow to start, gathers weight, then eases into its stop. Heavier doors (lower creak) swing slower.
     const closing = target === 0, slammed = closing && (doorFastUntil[door.id] || 0) > gameplayMs;
     const w = 6.5 * (door.creak || 1) * (closing ? (slammed ? 2.4 : 0.6) : 1), n = Math.max(1, Math.ceil(dt / 0.016)), h = dt / n; // you ease a door shut, slower than you swing it open
-    const lo = Math.min(0, target), hi = Math.max(0, target);
+    const lo = Math.min(0, fullAngle), hi = Math.max(0, fullAngle);
     for (let i = 0; i < n; i++) { v += (w * w * (target - cur) - 2 * w * v) * h; cur += v * h; if (cur < lo || cur > hi) { cur = Math.max(lo, Math.min(hi, cur)); v = 0; } }
     pivot.rotation.y = frameYaw + cur; doorVel[door.id] = v;
   });
@@ -7471,9 +7488,11 @@ document.addEventListener("mousedown", (e) => {
   if (state.phase !== "explore" || e.button !== 0 || document.pointerLockElement !== renderer.domElement) return;
   if (johnFightActive() && state.held === "axe") { swingAxe(); return; }
   const t = state.phase === "explore" && !state.activeNpc && !state.transition ? nearestInteractable() : null;
-  if (t && t.label) handleInteract();
+  if (t && t.label) beginDoorPress("mouse");
   else swingAxe();
 });
+document.addEventListener("mouseup", e => { if (e.button === 0) endDoorPress("mouse"); });
+document.addEventListener("pointerlockchange", () => { if (!document.pointerLockElement) doorPress = null; });
 canvas.addEventListener("click", () => {
   if (state.phase === "explore" && !state.activeNpc && document.pointerLockElement !== renderer.domElement) {
     renderer.domElement.requestPointerLock();
@@ -7490,6 +7509,8 @@ function playerBlocksDoor(door) {
 }
 function doorCloseBlockReason(door) {
   if (playerBlocksDoor(door)) return "Step clear of the doorway to close it";
+  if (door.id === "f2s4" && state.flags.tenantRun && Math.abs(state.flags.tenantRun.z - door.y) < 1.25)
+    return "Let the tenant through";
   const e = state.entity;
   if ((e.mode === "active" && Math.hypot(e.x - door.x, e.z - door.y) < 1.1)
     || husks.some(h => h.mode !== "dead" && h.mode !== "gone" && Math.hypot(h.x - door.x, h.z - door.y) < 1.0)) return "Something is blocking the doorway";
@@ -7547,6 +7568,29 @@ function focusedDoorTarget() {
   return best;
 }
 
+function canPeekAt(target) {
+  return target?.type === "door" && target.label === "Open Door" && !target.status;
+}
+function beginDoorPress(input) {
+  if (state.activeNpc || state.transition || state.phase !== "explore") return;
+  if (doorPress) return;
+  const target = nearestInteractable();
+  if (!state.hiding && !state.reach && canPeekAt(target)) {
+    doorPress = { input, target, time: 0, forward: keys.has("w") || keys.has("arrowup") || padMoveY > 0.55 };
+  } else handleInteract();
+}
+function validDoorPress() {
+  if (state.phase !== "explore" || state.activeNpc || state.transition || state.hiding) return false;
+  const door = doorList().find(d => d.id === doorPress.target.id);
+  return door && !isDoorOpen(door) && Math.hypot(yawObject.position.x-door.x,yawObject.position.z-door.y)<2.2;
+}
+function endDoorPress(input) {
+  if (doorPress?.input !== input) return;
+  const tap = doorPress.time < 0.25 && validDoorPress();
+  const target = doorPress.target;
+  doorPress = null;
+  if (tap) handleInteract(target);
+}
 function nearestInteractable() {
   if (state.transition) return null;
   if (state.flags.capturePhase === "bound") {
@@ -7556,6 +7600,12 @@ function nearestInteractable() {
   if (focusedDoor) return focusedDoor;
   const px = yawObject.position.x;
   const py = yawObject.position.z; // grid "y" is world Z
+  if (px >= 38 && px <= 42 && py >= 9 && !state.flags.tenantRun && !state.flags.tenantSafe) {
+    const [x,z] = TENANT_ROUTE[0], dx = x-px, dz = z-py, d = Math.hypot(dx,dz);
+    const yaw = yawObject.rotation.y;
+    if (d < 1.35 && -dx*Math.sin(yaw)-dz*Math.cos(yaw) > d*0.8 && hasLineOfSight(px,py,x,z))
+      return { type: "hotspot", id: "tenant17", label: state.flags.tenantWaiting ? "Signal the tenant" : "Speak to the tenant" };
+  }
   const inStorage = inStorageRoom(px, py);
   if (finale?.mode === "downed") {
     const phone = HOTSPOTS.find((h) => h.finalePhone);
@@ -7608,6 +7658,7 @@ function nearestInteractable() {
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.serviceBell && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.intercom && (!atIntercom(h) || state.flags.finale)) return;
+    if (h.tenant && (state.flags.tenantRun || state.flags.tenantSafe || py < 9 || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.upstairsTv && (!inUpstairsTvRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.victim && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
@@ -7615,6 +7666,9 @@ function nearestInteractable() {
     if (d < 1.4 && d < doorDist) {
       let label = h.label;
       if (h.intercom && state.flags.lineCall) label = "Intercom line busy";
+      if (h.tenant && state.flags.tenantWaiting) label = "Signal the tenant";
+      if (h.id === "line17" && state.flags.tenantWaiting && state.flags.lineCall && !state.flags.tenantRun && !state.flags.tenantSafe) label = "Signal the tenant";
+      if (h.rescueStair && state.flags.tenantSafe) label = "Take service stairs";
       let lootKey;
       if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "Empty: reception drawers" : "Take Staff Key") : "Open drawer " + ((state.flags.drawers || 0) + 1) + ((state.flags.drawers || 0) ? " (previous drawer empty)" : "");
       if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Power On";
@@ -7797,6 +7851,8 @@ function updateInteractPrompt() {
   if (hintBusy() && target.type === "door") hideHint();
   if (hintBusy()) { prompt.classList.add("hidden"); return; }
   prompt.textContent = (target.searchedNearby ? target.searchedNearby + " \u00B7 " : "") + (target.searched || target.status ? target.label : "Press " + kn("interact") + " to " + target.label.toLowerCase());
+  if (canPeekAt(target)) prompt.textContent = doorPress?.time >= 0.25
+    ? "Release to close / move forward to open" : "Tap " + kn("interact") + " to open / hold to peek";
   prompt.classList.remove("hidden");
 }
 
@@ -8006,7 +8062,21 @@ function handleInteract(pre) {
     }
     if (h.serviceBell) { armServiceBell(); return; }
     if (h.intercom) {
+      if (h.id === "line17" && atIntercom(h) && state.flags.lineCall && state.flags.tenantWaiting && !state.flags.tenantSafe && !state.flags.tenantRun) {
+        signalTenant();
+        return;
+      }
       if (atIntercom(h) && !state.flags.lineCall) openDialogue(h.id);
+      return;
+    }
+    if (h.tenant) {
+      if (!state.flags.tenantWaiting) openDialogue("tenant17");
+      else signalTenant();
+      return;
+    }
+    if (h.rescueStair) {
+      if (state.flags.tenantSafe) startTransition(h.to);
+      else say("Service stairs. Someone has to unlock these from inside.", 2100);
       return;
     }
     if (h.upstairsTv) { armUpstairsTv(h); return; }
@@ -8791,14 +8861,15 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     keys.add(key);
   }
-  if (key === "e" && !e.repeat) handleInteract();
+  if (key === "e" && !e.repeat) beginDoorPress("key");
   if (key === "f") toggleFlashlight();
   if (key === "r" && !e.repeat && state.phase === "explore") useBatteries();
   if (key === "g" && !e.repeat && state.phase === "explore") throwCan();
 });
 
-window.addEventListener("blur", () => keys.clear());
+window.addEventListener("blur", () => { doorPress = null; keys.clear(); });
 window.addEventListener("keyup", (e) => {
+  if (canonKey(e.key.toLowerCase()) === "e") endDoorPress("key");
   keys.delete(canonKey(e.key.toLowerCase()));
 });
 
@@ -9551,6 +9622,84 @@ function hunterHears(e, x, z, range) {
   return Math.hypot(x - e.x, z - e.z) < reach;
 }
 const intercomLamps = new Map();
+let tenantFigure = null;
+
+function buildTenantRescue() {
+  for (const stair of TENANT_STAIRS) {
+    if (levelOf(stair.x) !== levelOf(yawObject.position.x)) continue;
+    addBox(0.08, 2.2, 0.95, stair.x, 1.1, stair.y, 0x425547);
+    addBox(0.09, 0.055, 0.56, stair.x - 0.06, 1.02, stair.y, 0xadaba0);
+    const sign = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.19),
+      basementSign("tenantStair", "SERVICE STAIRS", "FLOORS 1 / 2", "#a4bb9a"));
+    sign.rotation.y = -Math.PI / 2;
+    sign.position.set(stair.x - 0.05, 1.69, stair.y);
+    worldGroup.add(sign);
+  }
+  tenantFigure = new THREE.Group();
+  const part = (w,h,d,x,y,z,color) => {
+    const m = addBox(w,h,d,x,y,z,color);
+    tenantFigure.add(m);
+    return m;
+  };
+  part(0.36,0.56,0.22,0,0.98,0,0x596e71);
+  part(0.2,0.24,0.18,0,1.39,0,0xb89078);
+  part(0.23,0.11,0.21,0,1.5,-0.018,0x63554e);
+  part(0.24,0.15,0.07,0,1.38,-0.09,0x63554e);
+  tenantFigure.userData.legs = [];
+  for (const side of [-1,1]) {
+    part(0.10,0.46,0.13,side*0.216,0.96,0.03,0x596e71);
+    const hip = new THREE.Group();
+    hip.position.set(side*0.095,0.73,0);
+    hip.add(part(0.145,0.66,0.16,0,-0.34,0,0x353637));
+    tenantFigure.add(hip);
+    tenantFigure.userData.legs.push(hip);
+  }
+  worldGroup.add(tenantFigure);
+  updateTenant(0);
+}
+
+function signalTenant() {
+  if (state.flags.tenantRun || state.flags.tenantSafe) return;
+  const call = state.flags.lineCall;
+  if (call?.receiver !== "line11" || call.phase !== "inspect" || !call.secondTurn) {
+    say(call?.receiver === "line11" ? "She shakes her head. Wait for the second turn." : "She points to the intercom. Ring 11 first.", 2300);
+    return;
+  }
+  state.flags.tenantRun = { x: TENANT_ROUTE[0][0], z: TENANT_ROUTE[0][1], next: 1, stride: 0 };
+  state.doorsOpen.f2s4 = true;
+  say("She nods and slips into the hall.", 1800);
+  saveRun();
+}
+
+function updateTenant(dt) {
+  if (!tenantFigure) return;
+  const f = state.flags, run = f.tenantRun;
+  tenantFigure.visible = !f.tenantSafe;
+  if (f.tenantSafe) return;
+  if (!run) {
+    tenantFigure.position.set(TENANT_ROUTE[0][0], 0, TENANT_ROUTE[0][1]);
+    tenantFigure.rotation.y = Math.PI;
+    return;
+  }
+  const [x,z] = TENANT_ROUTE[run.next];
+  const dx=x-run.x, dz=z-run.z, distance=Math.hypot(dx,dz);
+  const step = Math.min(distance,dt*2.35);
+  if (distance > 0) {
+    run.x += dx/distance*step; run.z += dz/distance*step;
+    tenantFigure.rotation.y = Math.atan2(dx,dz);
+  }
+  run.stride += step*6.2;
+  tenantFigure.position.set(run.x, Math.abs(Math.sin(run.stride))*0.028, run.z);
+  tenantFigure.userData.legs.forEach((leg,i) => leg.rotation.x = Math.sin(run.stride+i*Math.PI)*0.48);
+  if (dt > 0 && distance <= step && ++run.next === TENANT_ROUTE.length) {
+    f.tenantSafe = true;
+    delete f.tenantRun;
+    tenantFigure.visible = false;
+    say("A key turns. The east service stairs are open to the ground floor.", 3500);
+    addLog("The tenant of 17 unlocked the east service stairs on both floors.");
+    saveRun();
+  }
+}
 
 function buildIntercom(line) {
   const inward = line.y < 5 ? -1 : 1;
@@ -9604,6 +9753,14 @@ function updateIntercom(dt) {
     if (call.phase === "inspect") {
       const lastHold = call.hold;
       call.hold += dt;
+      if (isDoorOpen(door) && ((call.hold >= 0.35 && lastHold < 1.03) ||
+          (call.hold >= 2.45 && lastHold < 3.13))) call.missedHandle = true;
+      if (lastHold < 3.13 && call.hold >= 3.13 && !call.missedHandle && state.entity.mode === "active" &&
+          !state.hiding && Math.hypot(state.entity.x-door.x,state.entity.z-door.y)<2.1) {
+        call.secondTurn = true;
+        if (line.number === 11 && state.flags.tenantWaiting && !state.flags.tenantSafe)
+          say("The handle springs back a second time. Signal her now.", 2300);
+      }
       for (const start of [0.35, 2.45]) {
         const progress = (call.hold - start) / 0.68;
         if (progress >= 0 && progress < 1 && !isDoorOpen(door)) angle = 0.66 * Math.sin(Math.PI * progress);
@@ -9612,7 +9769,7 @@ function updateIntercom(dt) {
           else playHumanStep(door.x, door.y, 0.8);
         }
       }
-      if (call.hold >= 5.1) call.phase = "spent";
+      if (call.hold >= (state.flags.tenantWaiting && !state.flags.tenantSafe && line.number === 11 ? 8 : 5.1)) call.phase = "spent";
     }
   }
   for (const handle of handles) handle.rotation.z = angle;
@@ -11740,6 +11897,7 @@ function gameLoop() {
   updateStory(dt);
   updateServiceBell(dt);
   updateIntercom(dt);
+  updateTenant(dt);
   updateUpstairsTv(dt);
   updateEntity(dt);
   updateStoragePatrol(dt);

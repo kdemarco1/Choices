@@ -534,6 +534,17 @@ const INTERCOMS = [
   { id: "line11", room: "f2n2", number: 11, marks: 1, x: 30.85, y: 3.89 },
   { id: "line17", room: "f2s4", number: 17, marks: 2, x: 40.85, y: 9.11 },
 ];
+const TENANT_ROUTE = [[39.5, 9.88], [39.5, 7.45], [40.25, 6.5], [44.52, 6.5]];
+const TENANT_STAIRS = [
+  { id: "upperServiceStair", x: 44.88, y: 6.5, to: { x: 19.1, y: 6.5, yaw: Math.PI / 2 } },
+  { id: "lowerServiceStair", x: 19.88, y: 6.5, to: { x: 44.15, y: 6.5, yaw: Math.PI / 2 } },
+];
+HOTSPOTS.push({ id: "tenant17", x: 39.5, y: 9.88, tenant: true, label: "Speak to the tenant" });
+for (const stair of TENANT_STAIRS) HOTSPOTS.push({ ...stair, rescueStair: true, label: "Check service stairs" });
+DIALOGUES.tenant17 = {
+  start: { speaker: "Tenant of 17", text: "I have the service stair key. Ring 11 from my intercom. He always tries a closed handle twice. When you hear it spring back the second time, give me the signal here or at the receiver.",
+    choices: [{ label: "I'll signal you", setFlags: { tenantWaiting: true } }, { label: "Maybe later" }] },
+};
 for (const line of INTERCOMS) {
   HOTSPOTS.push({ ...line, intercom: true, label: "Use apartment intercom" });
   const speaker = "Intercom / Apt " + line.number;
