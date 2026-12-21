@@ -529,6 +529,25 @@ const UPSTAIRS_TV = {
   delay: 4, duration: 4, recovery: 28, range: 19,
 };
 
+// Two extensions share an old party line. The marks on the plates are the call codes.
+const INTERCOMS = [
+  { id: "line11", room: "f2n2", number: 11, marks: 1, x: 30.85, y: 3.89 },
+  { id: "line17", room: "f2s4", number: 17, marks: 2, x: 40.85, y: 9.11 },
+];
+for (const line of INTERCOMS) {
+  HOTSPOTS.push({ ...line, intercom: true, label: "Use apartment intercom" });
+  const speaker = "Intercom / Apt " + line.number;
+  const buttons = [
+    { label: "Send one pulse", pulses: 1 }, { label: "Send two pulses", pulses: 2 }, { label: "Hang up" },
+  ];
+  DIALOGUES[line.id] = {
+    start: { speaker, text: "Two extensions share this line: 11 and 17. The call buttons have lost their labels.",
+      choices: [{ label: "Test this receiver", next: "test" }, ...buttons] },
+    test: { speaker, text: "The brass test key lights this receiver " + (line.marks === 1 ? "once." : "twice.") +
+      " A scratched instruction reads: Match the pulses to ring a room.", choices: buttons },
+  };
+}
+
 ITEMS.push(
   { id: "kitchenTinA", name: "Tin Can", can: true, x: 34.86, y: 2.7, h: 0.76 },
   { id: "kitchenTinB", name: "Tin Can", can: true, x: 35.28, y: 2.63, h: 0.76 },

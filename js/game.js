@@ -28,7 +28,7 @@ let gameplayMs = 0;
 const gameplayTimers = [];
 
 function canAdvanceWorld() {
-  return state.phase === "explore" || state.phase === "breaker";
+  return (state.phase === "explore" && !state.activeNpc) || state.phase === "breaker";
 }
 function afterGameplay(callback, ms) {
   gameplayTimers.push({ at: gameplayMs + ms, callback });
@@ -2789,7 +2789,13 @@ function buildDoorMesh(door) {
     } else if (door.handle === "lever") {
       put(deep(0.03, 0.01, metal), hx, yAt(1.0), z0 + s * 0.005);
       put(deep(0.01, 0.045, metal), hx, yAt(1.0), z0 + s * 0.027);
-      put(box(0.13, 0.022, 0.022, metal), hx - 0.045, yAt(1.0), z0 + s * 0.05);
+      const lever = box(0.13, 0.022, 0.022, metal);
+      if (INTERCOMS.some(line => line.room === door.id)) {
+        const spindle = put(new THREE.Group(), hx, yAt(1.0), z0 + s * 0.05);
+        lever.position.x = -0.045;
+        spindle.add(lever);
+        (slab.userData.callHandles ||= []).push(spindle);
+      } else put(lever, hx - 0.045, yAt(1.0), z0 + s * 0.05);
     } else if (door.handle === "pull") {
       if (s === 1) {
         put(upright(0.014, 0.42, metal), hx, yAt(1.05), z0 + 0.055);
@@ -5964,6 +5970,7 @@ function addFloor2() {
     flickerLights.push({ light: l, base: 0.35, phase: 2 + i * 3.1 });
   });
   F2_ROOMS.forEach(buildF2Room);
+  INTERCOMS.forEach(buildIntercom);
   const { c, r } = UPSTAIRS_PASSAGE;
   floorPatch("plankDark", c, r, 1, 1, 1, 0.004);
   addBox(1, 0.72, 1, c + 0.5, WALL_HEIGHT - 0.36, r + 0.5, 0x3c3428);
@@ -7600,12 +7607,14 @@ function nearestInteractable() {
     if ((h.storageCover || h.storageAlarm || h.storageExit) && !inStorage) return;
     if (h.optionalSupply && (!insideOptionalSupplyRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.serviceBell && !hasLineOfSight(px, py, h.x, h.y)) return;
+    if (h.intercom && (!atIntercom(h) || state.flags.finale)) return;
     if (h.upstairsTv && (!inUpstairsTvRoom(px, py) || !hasLineOfSight(px, py, h.x, h.y))) return;
     if (h.victim && !hasLineOfSight(px, py, h.x, h.y)) return;
     if (h.id === "boards" && state.flags.boardsChopped) return;
     const d = Math.hypot(h.x - px, h.y - py);
     if (d < 1.4 && d < doorDist) {
       let label = h.label;
+      if (h.intercom && state.flags.lineCall) label = "Intercom line busy";
       let lootKey;
       if (h.id === "drawers") label = (state.flags.drawers || 0) >= 3 ? (state.inventory.staffKey ? "Empty: reception drawers" : "Take Staff Key") : "Open drawer " + ((state.flags.drawers || 0) + 1) + ((state.flags.drawers || 0) ? " (previous drawer empty)" : "");
       if (h.id === "breaker") label = state.flags.powerOn ? "Breaker Panel" : "Power On";
@@ -7996,6 +8005,10 @@ function handleInteract(pre) {
       return;
     }
     if (h.serviceBell) { armServiceBell(); return; }
+    if (h.intercom) {
+      if (atIntercom(h) && !state.flags.lineCall) openDialogue(h.id);
+      return;
+    }
     if (h.upstairsTv) { armUpstairsTv(h); return; }
     if (h.lever !== undefined) {
       pullLever(h);
@@ -8830,6 +8843,17 @@ function renderDialogue() {
 }
 
 function chooseDialogueOption(choice) {
+  if (choice.pulses) {
+    const source = INTERCOMS.find(line => line.id === state.activeNpc);
+    if (!source) return;
+    closeDialogue();
+    if (state.flags.lineCall || !atIntercom(source)) return;
+    const receiver = INTERCOMS.find(line => line.marks === choice.pulses);
+    state.flags.lineCall = { receiver: receiver.id, age: 0, phase: "ring", hold: 0 };
+    say(source === receiver ? "That was this room. The other button calls across the hall."
+      : "The receiver clicks. Across the hall, the other line picks up.", 2300);
+    return;
+  }
   if (choice.finaleOutcome) {
     resolveFinaleChoice(choice.finaleOutcome);
     return;
@@ -9526,6 +9550,113 @@ function hunterHears(e, x, z, range) {
   const reach = hasLineOfSight(e.x, e.z, x, z) ? range : range * 0.6;
   return Math.hypot(x - e.x, z - e.z) < reach;
 }
+const intercomLamps = new Map();
+
+function buildIntercom(line) {
+  const inward = line.y < 5 ? -1 : 1;
+  addBox(0.32, 0.46, 0.09, line.x, 1.43, line.y, 0x675f4f);
+  const face = line.y + inward * 0.065;
+  for (let i = 0; i < 4; i++) addBox(0.2, 0.014, 0.014, line.x, 1.57 - i * 0.029, face, 0x272521);
+  for (let i = 0; i < 2; i++) addBox(0.06, 0.055, 0.025, line.x - 0.055 + i * 0.11, 1.31, face, 0xa79c78);
+  const lamp = addBox(0.05, 0.037, 0.024, line.x - 0.08, 1.39, face, 0xaeb48a);
+  lamp.material.emissive.setHex(0x353c20);
+  intercomLamps.set(line.id, lamp.material);
+}
+
+function atIntercom(line) {
+  const p = yawObject.position;
+  return (line.y < 5 ? p.z < 4 : p.z > 9) && Math.hypot(p.x - line.x, p.z - line.y) < 1.4 &&
+    hasLineOfSight(p.x, p.z, line.x, line.y);
+}
+
+function intercomBuzz(line) {
+  if (!audioReady()) return;
+  const t = audioCtx.currentTime, tone = audioCtx.createOscillator(), envelope = audioCtx.createGain();
+  tone.type = "square";
+  tone.frequency.value = 465;
+  envelope.gain.setValueAtTime(0.001, t);
+  envelope.gain.linearRampToValueAtTime(0.18, t + 0.02);
+  envelope.gain.exponentialRampToValueAtTime(0.001, t + 0.23);
+  tone.connect(envelope).connect(spatialNode(line.x, line.y, 2.3));
+  tone.start(t);
+  tone.stop(t + 0.25);
+}
+
+function updateIntercom(dt) {
+  const call = state.flags.lineCall;
+  if (!call) return;
+  const line = INTERCOMS.find(item => item.id === call.receiver);
+  if (!line) { delete state.flags.lineCall; return; }
+  const door = DOORS.find(item => item.id === line.room);
+  const handles = doorPivots[line.room]?.children[0]?.userData.callHandles || [];
+  const previous = call.age;
+  call.age += dt;
+  const nearby = levelOf(yawObject.position.x) === 1 && !state.flags.finale;
+  let flashing = false, angle = 0;
+  if (nearby) {
+    for (const start of [0.4, 2.2, 4.0]) {
+      for (let i = 0; i < line.marks; i++) {
+        const beat = start + i * 0.42;
+        if (previous < beat && call.age >= beat) intercomBuzz(line);
+        if (call.age >= beat && call.age < beat + 0.25) flashing = true;
+      }
+    }
+    if (call.phase === "inspect") {
+      const lastHold = call.hold;
+      call.hold += dt;
+      for (const start of [0.35, 2.45]) {
+        const progress = (call.hold - start) / 0.68;
+        if (progress >= 0 && progress < 1 && !isDoorOpen(door)) angle = 0.66 * Math.sin(Math.PI * progress);
+        if (lastHold < start && call.hold >= start) {
+          if (!isDoorOpen(door)) playCanHit(door.x, door.y, 0.23);
+          else playHumanStep(door.x, door.y, 0.8);
+        }
+      }
+      if (call.hold >= 5.1) call.phase = "spent";
+    }
+  }
+  for (const handle of handles) handle.rotation.z = angle;
+  intercomLamps.get(line.id)?.emissive.setHex(flashing ? 0xedcc69 : 0x353c20);
+  if (!nearby || (call.age >= 23 && call.phase !== "inspect")) {
+    delete state.flags.lineCall;
+  }
+}
+
+function followIntercom(e, a, inBeam) {
+  const call = state.flags.lineCall;
+  if (!call || e.level !== 1 || call.age < 0.4 || call.phase === "spent") return false;
+  const line = INTERCOMS.find(item => item.id === call.receiver);
+  const door = DOORS.find(item => item.id === line.room);
+  const standOff = isDoorOpen(door) ? 1.5 : 0.85;
+  const x = door.x, z = door.y + (line.y < 5 ? standOff : -standOff);
+  const p = yawObject.position;
+  if (inBeam || (Math.hypot(e.x - p.x, e.z - p.z) < 1.25 && hunterCanSee(e, p.x, p.z))) {
+    if (call.phase !== "ring") call.phase = "spent";
+    return false;
+  }
+  if (call.phase === "ring") {
+    if (call.age > 5 || !hunterHears(e, line.x, line.y, 32) || !entityPath(e.x, e.z, x, z)) return false;
+    call.phase = "approach";
+  }
+  e.chase = 0;
+  if (call.phase === "approach" && Math.hypot(e.x - x, e.z - z) > 0.36) {
+    rememberHunterGoal(e, x, z, "intercom");
+    return true;
+  }
+  if (call.phase === "approach") {
+    forgetHunterGoal(e);
+    call.phase = "inspect";
+    if (isDoorOpen(door) && !doorCloseBlockReason(door)) {
+      state.doorsOpen[door.id] = false;
+      playDoorCreak({ ...door, closing: true });
+    }
+    say(isDoorOpen(door) ? "Boots stop at the open door of " + line.number + "."
+      : "Boots stop outside " + line.number + ". The latch shifts.", 1900);
+  }
+  e.facing = Math.atan2(door.x - e.x, door.y - e.z);
+  return true;
+}
+
 function serviceBellStatus() {
   if (!state.flags.powerOn) return "Intake bell has no power";
   const bell = state.serviceBell;
@@ -9634,6 +9765,8 @@ function updateHunterPerception(e, dt, inBeam, breaking) {
   a.seesPlayer = false;
   if (breaking) { a.state = "scripted"; a.goal = { x: p.x, z: p.z, kind: "breaker" }; return a; }
   if (hiding) { a.knownLocker = null; a.goal = null; a.memory = 0; a.state = "patrol"; return a; }
+  if (followIntercom(e, a, inBeam)) return a;
+  if (a.goal?.kind === "intercom") forgetHunterGoal(e);
   if (!hiding && (inBeam || hunterCanSee(e, p.x, p.z))) {
     a.seesPlayer = true;
     rememberHunterGoal(e, p.x, p.z, "seen"); e.chase = 3;
@@ -9818,6 +9951,7 @@ function updateEntity(dt) {
       e.running = false;
       const cap = awareness.state === "search" ? 1.0 : awareness.state === "patrol" ? 1.1 : 1.6;
       speed = awareness.goal ? Math.min(speed, cap) : 0;
+      if (awareness.goal?.kind === "intercom") speed = 2.25;
     }
   } else e.running = false;
 
@@ -11605,6 +11739,7 @@ function gameLoop() {
   checkJohnRoom();
   updateStory(dt);
   updateServiceBell(dt);
+  updateIntercom(dt);
   updateUpstairsTv(dt);
   updateEntity(dt);
   updateStoragePatrol(dt);
